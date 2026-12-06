@@ -117,7 +117,8 @@ namespace DivineDragon
             { "LightmapTextureExportFormat", "Image" },
             // TGA is faster than PNG to write and to import.
             { "ImageExportFormat", "Tga" },
-            { "ShaderExportMode", "Disassembly" },
+            // Switch shader programs can't be decompiled; a dummy keeps the name and properties and still compiles.
+            { "ShaderExportMode", "Dummy" },
         }));
 
         public bool AddFile(string path) => PostPath("/LoadFile", path);
