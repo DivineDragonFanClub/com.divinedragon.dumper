@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.0.0
+
+Breaking: these public members were removed; nothing in the Divine Dragon packages used them.
+
+- `Dumper.ExtractAsset(string)` and `Dumper.ExtractAssets(string[])`: use `AssetRipperRequestBuilder` (`Export`, or `ExportInBackground`) or `Dumper.ExtractAssetsInBackground`.
+- `ShaderUtils.GetExistingShaderNames`.
+- `ScriptUtils.ExtractTypeInfo`, `ScriptUtils.IsStubScript`, `ScriptUtils.GetGuidFromMetaFile` and `ScriptUtils.TypeInfo`.
+- `MetaFileParser.TryUpdateGuid`.
+- `FileIdParser`.
+- `SyncOperations` count properties (`NewFileCount`, `SkippedFileCount`, `DuplicateShaderCount`, `DuplicateAssemblyCount`, `GuidRemapCount`, `ScriptRemapCount`, `FileIdRemapCount`, `OrphanReferenceCount`): count the lists instead.
+- `ScriptRemapOperation.TargetAssetPath`: use `AssetPath`.
+- `UnityPathUtils.ToAbsolute` and `YamlStringNormalizer.NormalizeFile`.
+
+
 ## 1.1.2
 
 - Add a hash map to use for replacing `path_` bone names that AssetRipper creates.

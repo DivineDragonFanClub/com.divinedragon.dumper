@@ -9,80 +9,42 @@ using UnityEngine.UIElements;
 
 namespace DivineDragon
 {
-    // In-editor replacement for the old native file/folder pickers. Lists every .bundle under
-    // the user's configured Switch dump as a collapsible folder tree with checkboxes to queue
-    // several bundles (or whole folders) at once. The search bar acts like Spotlight (drops a
-    // list of matching paths, clicking one jumps to that file), and the ⋮ menu filters the tree
-    // by the asset type each bundle holds (GameObject, Texture2D, Sprite, ...).
+    // Bundle picker: folder tree of the Switch dump with search and a type filter.
     public class BundleBrowserWindow : EditorWindow
     {
-        // One entry in the tree. Folders carry children, files carry a disk path and (once the
-        // catalog is loaded) the asset type the game records for them.
         private class Node
         {
-            public string Name;
-            public string FullPath;   // disk path, files only
-            public string TypeName;   // asset type from the catalog, files only, null until loaded
-            public bool IsFolder;
-            public Node Parent;
+            public string Name, FullPath, TypeName; // FullPath and TypeName: files only
+            public bool IsFolder, Expanded, Selected;
             public readonly List<Node> Children = new List<Node>();
-            public bool Expanded;
-            public bool Selected;     // files only
-            public int TotalFiles;    // folders only, how many bundles live beneath it
         }
 
-        // A flattened tree node that is currently visible, paired with its indent depth.
-        private struct Row
-        {
-            public Node Node;
-            public int Depth;
-        }
+        private struct Row { public Node Node; public int Depth; }
 
-        // Row container that remembers its own stripe colour so hover can restore it on exit.
-        private class RowElement : VisualElement
-        {
-            public Color BaseColor;
-        }
+        // Remembers its own stripe colour so hover can restore it on exit.
+        private class RowElement : VisualElement { public Color BaseColor; }
 
         private Node _root;
         private readonly List<Node> _allFiles = new List<Node>();
         private readonly List<Row> _visibleRows = new List<Row>();
-        private readonly Dictionary<Node, int> _folderTotal = new Dictionary<Node, int>();
-        private readonly Dictionary<Node, int> _folderSelected = new Dictionary<Node, int>();
-        private readonly List<Node> _currentMatches = new List<Node>();
-        private string _search = string.Empty;
-        private Node _highlightNode;
+        private readonly Dictionary<Node, (int total, int selected)> _folderCounts = new Dictionary<Node, (int total, int selected)>();
+        private string _search = string.Empty, _typeSearch = string.Empty;
 
         private ListView _listView;
-        private Label _statusLabel;
-        private Button _extractButton;
-
-        private VisualElement _searchBar;
+        private Label _statusLabel, _placeholder;
+        private Button _extractButton, _clearButton, _kebabButton;
         private TextField _searchField;
-        private Label _placeholder;
-        private Button _clearButton;
-        private VisualElement _dropdown;
-        private ScrollView _dropdownList;
-        private bool _dropdownVisible;
-
-        private Button _kebabButton;
         private VisualElement _typeMenu;
         private ScrollView _typeMenuList;
-        private string _typeSearch = string.Empty;
         private bool _typeMenuVisible;
 
         private readonly HashSet<string> _typeFilter = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly List<string> _availableTypes = new List<string>();
-        private readonly Dictionary<string, int> _typeCounts = new Dictionary<string, int>();
         private bool _typesLoaded;
 
-        private Texture _folderIcon;
-        private Texture _fileIcon;
-        private Texture _searchIcon;
+        private Texture _folderIcon, _fileIcon, _searchIcon;
 
-        private const float RowHeight = 22f;
-        private const int SearchRowHeight = 38;
-        private const int MaxMatches = 50;
+        private const int RowHeight = 22, SearchRowHeight = 38;
         private const string UntypedKey = "(untyped)";
         private static readonly Color Cobalt = new Color(0.0f, 0.28f, 0.67f, 1.0f);
 
@@ -95,12 +57,15 @@ namespace DivineDragon
         private static Color MutedColor => Pro ? new Color(1, 1, 1, 0.45f) : new Color(0, 0, 0, 0.45f);
         private static Color FieldColor => Pro ? new Color(1, 1, 1, 0.06f) : new Color(1, 1, 1, 0.7f);
         private static Color PopupColor => Pro ? new Color(0.24f, 0.24f, 0.24f, 1f) : new Color(0.95f, 0.95f, 0.95f, 1f);
+        private static Color BadgeColor => Pro ? new Color(1, 1, 1, 0.08f) : new Color(0, 0, 0, 0.08f);
+
+        private static string BuildPath => EngageAddressableSettings.GameBuildPath;
+        private static bool Configured => !string.IsNullOrEmpty(EngageAddressableSettings.GameRuntimePath);
+        private bool FilterActive => _typeFilter.Count > 0;
+        private bool SearchActive => !string.IsNullOrEmpty(_search);
 
         [MenuItem("Divine Dragon/Dumper/Extract bundles...", true)]
-        private static bool ValidateOpen()
-        {
-            return !string.IsNullOrEmpty(EngageAddressableSettings.GameRuntimePath);
-        }
+        private static bool ValidateOpen() => Configured;
 
         [MenuItem("Divine Dragon/Dumper/Extract bundles...", false, 1400)]
         public static void Open()
@@ -113,20 +78,54 @@ namespace DivineDragon
 
         private void CreateGUI()
         {
-            _folderIcon = GetIcon("d_Folder Icon", "Folder Icon");
-            _fileIcon = GetIcon("d_DefaultAsset Icon", "DefaultAsset Icon");
-            _searchIcon = GetIcon("d_Search Icon", "Search Icon");
+            _folderIcon = GetIcon("Folder Icon");
+            _fileIcon = GetIcon("DefaultAsset Icon");
+            _searchIcon = GetIcon("Search Icon");
+            Reload();
+        }
+
+        private void Reload()
+        {
             RebuildTree();
             BuildUI();
         }
 
-        private static Texture GetIcon(string proName, string lightName)
+        private static Texture GetIcon(string name) => EditorGUIUtility.IconContent(Pro ? "d_" + name : name)?.image;
+
+        private static void Border(IStyle s, float width, Color? color = null)
         {
-            var content = EditorGUIUtility.IconContent(Pro ? proName : lightName);
-            return content != null ? content.image : null;
+            s.borderTopWidth = s.borderBottomWidth = s.borderLeftWidth = s.borderRightWidth = width;
+            if (color.HasValue)
+                s.borderTopColor = s.borderBottomColor = s.borderLeftColor = s.borderRightColor = color.Value;
         }
 
-        private string BuildPath => EngageAddressableSettings.GameBuildPath;
+        private static void Radius(IStyle s, float r) =>
+            s.borderTopLeftRadius = s.borderTopRightRadius = s.borderBottomLeftRadius = s.borderBottomRightRadius = r;
+
+        private static void ZeroMargins(IStyle s) => s.marginTop = s.marginBottom = s.marginLeft = s.marginRight = 0;
+
+        private static VisualElement HBox(float left, float right, float top, float bottom) => new VisualElement
+        {
+            style = { flexDirection = FlexDirection.Row, alignItems = Align.Center, paddingLeft = left, paddingRight = right, paddingTop = top, paddingBottom = bottom }
+        };
+
+        private static Image Icon(Texture texture, float size, float marginRight) => new Image
+        {
+            image = texture, scaleMode = ScaleMode.ScaleToFit, style = { width = size, height = size, marginRight = marginRight }
+        };
+
+        private static Button GhostButton(string text, Action action)
+        {
+            var b = new Button(action) { text = text, style = { marginLeft = 3, backgroundColor = Color.clear, color = MutedColor } };
+            Border(b.style, 0);
+            b.RegisterCallback<MouseEnterEvent>(_ => b.style.color = Pro ? Color.white : Color.black);
+            b.RegisterCallback<MouseLeaveEvent>(_ => b.style.color = MutedColor);
+            return b;
+        }
+
+        private static string Plural(int count, string word) => $"{count} {word}{(count == 1 ? string.Empty : "s")}";
+
+        private static void ShowError(string message) => EditorUtility.DisplayDialog("Error", message, "OK");
 
         // Walk the Switch dump and turn every .bundle path into folder + file nodes.
         private void RebuildTree()
@@ -137,537 +136,237 @@ namespace DivineDragon
             _typeFilter.Clear();
 
             string basePath = BuildPath;
-            if (string.IsNullOrEmpty(EngageAddressableSettings.GameRuntimePath) || !Directory.Exists(basePath))
-                return;
+            if (!Configured || !Directory.Exists(basePath)) return;
 
-            string[] files = Directory.GetFiles(basePath, "*.bundle", SearchOption.AllDirectories);
-            foreach (string file in files)
+            foreach (string file in Directory.GetFiles(basePath, "*.bundle", SearchOption.AllDirectories))
             {
-                string rel = file.Replace("\\", "/").Substring(basePath.Length).TrimStart('/');
-                string[] parts = rel.Split('/');
-
+                string fullPath = file.Replace("\\", "/");
+                string[] parts = fullPath.Substring(basePath.Length).TrimStart('/').Split('/');
                 Node current = _root;
                 for (int i = 0; i < parts.Length; i++)
                 {
-                    bool isLeaf = i == parts.Length - 1;
                     Node next = current.Children.FirstOrDefault(c => c.Name == parts[i]);
                     if (next == null)
                     {
-                        next = new Node
-                        {
-                            Name = parts[i],
-                            Parent = current,
-                            IsFolder = !isLeaf,
-                            FullPath = isLeaf ? file.Replace("\\", "/") : null
-                        };
-                        current.Children.Add(next);
+                        bool isLeaf = i == parts.Length - 1;
+                        current.Children.Add(next = new Node { Name = parts[i], IsFolder = !isLeaf, FullPath = isLeaf ? fullPath : null });
                     }
                     current = next;
                 }
-
                 _allFiles.Add(current);
             }
-
             SortFolder(_root);
-            ComputeTotals(_root);
         }
 
         // Folders first, then files, both alphabetical, so the tree reads like a file browser.
         private static void SortFolder(Node folder)
         {
-            folder.Children.Sort((a, b) =>
-            {
-                if (a.IsFolder != b.IsFolder) return a.IsFolder ? -1 : 1;
-                return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
-            });
-            foreach (Node child in folder.Children)
-                if (child.IsFolder)
-                    SortFolder(child);
-        }
-
-        private static int ComputeTotals(Node node)
-        {
-            if (!node.IsFolder)
-                return 1;
-            int total = 0;
-            foreach (Node child in node.Children)
-                total += ComputeTotals(child);
-            node.TotalFiles = total;
-            return total;
+            folder.Children.Sort((a, b) => a.IsFolder != b.IsFolder
+                ? (a.IsFolder ? -1 : 1)
+                : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+            foreach (Node child in folder.Children.Where(n => n.IsFolder))
+                SortFolder(child);
         }
 
         private void BuildUI()
         {
             VisualElement root = rootVisualElement;
             root.Clear();
-            _dropdownVisible = false;
             _typeMenuVisible = false;
-
             root.Add(BuildHeader());
 
             if (_allFiles.Count == 0)
             {
-                ShowEmptyState(root);
+                root.Add(BuildEmptyState());
                 return;
             }
 
-            // If an earlier extract already loaded the catalog this session, the type data is
-            // sitting in memory, so light up the filter for free without prompting to load.
-            if (!_typesLoaded && CBT.Initialized)
-                AssignTypesFromCatalog();
+            // Use the catalog if an earlier extract already loaded it.
+            if (!_typesLoaded && CBT.Initialized) AssignTypesFromCatalog();
 
             root.Add(BuildSearchBar());
-
-            _listView = new ListView(_visibleRows, (int)RowHeight, MakeRow, BindRow)
+            _listView = new ListView(_visibleRows, RowHeight, MakeRow, BindRow)
             {
-                selectionType = SelectionType.None
+                selectionType = SelectionType.None,
+                style = { flexGrow = 1, borderTopWidth = 1, borderBottomWidth = 1, borderTopColor = LineColor, borderBottomColor = LineColor }
             };
-            _listView.style.flexGrow = 1;
-            _listView.style.borderTopWidth = 1;
-            _listView.style.borderBottomWidth = 1;
-            _listView.style.borderTopColor = LineColor;
-            _listView.style.borderBottomColor = LineColor;
             root.Add(_listView);
-
             root.Add(BuildFooter());
 
-            // Both popups float above everything, so they're the last children of the root.
-            _dropdown = new VisualElement { style = { position = Position.Absolute, display = DisplayStyle.None } };
-            StylePopup(_dropdown);
-            _dropdown.style.maxHeight = 300;
-            _dropdownList = new ScrollView { style = { maxHeight = 298 } };
-            _dropdown.Add(_dropdownList);
-            root.Add(_dropdown);
-
-            _typeMenu = new VisualElement { style = { position = Position.Absolute, display = DisplayStyle.None } };
-            StylePopup(_typeMenu);
+            // The type menu floats above everything, so it's the last child of the root.
+            _typeMenu = new VisualElement { style = { position = Position.Absolute, display = DisplayStyle.None, backgroundColor = PopupColor } };
+            Border(_typeMenu.style, 1, LineColor);
+            Radius(_typeMenu.style, 6);
             root.Add(_typeMenu);
 
             root.RegisterCallback<MouseDownEvent>(OnRootMouseDown);
-            root.RegisterCallback<GeometryChangedEvent>(_ =>
-            {
-                if (_dropdownVisible) PositionDropdown();
-                if (_typeMenuVisible) PositionTypeMenu();
-            });
-
+            root.RegisterCallback<GeometryChangedEvent>(_ => { if (_typeMenuVisible) PositionTypeMenu(); });
             RefreshList();
-        }
-
-        private static void StylePopup(VisualElement popup)
-        {
-            popup.style.backgroundColor = PopupColor;
-            popup.style.borderTopWidth = 1; popup.style.borderBottomWidth = 1;
-            popup.style.borderLeftWidth = 1; popup.style.borderRightWidth = 1;
-            popup.style.borderTopColor = LineColor; popup.style.borderBottomColor = LineColor;
-            popup.style.borderLeftColor = LineColor; popup.style.borderRightColor = LineColor;
-            popup.style.borderTopLeftRadius = 6; popup.style.borderTopRightRadius = 6;
-            popup.style.borderBottomLeftRadius = 6; popup.style.borderBottomRightRadius = 6;
         }
 
         private VisualElement BuildHeader()
         {
-            var header = new VisualElement
-            {
-                style =
-                {
-                    flexDirection = FlexDirection.Row,
-                    alignItems = Align.Center,
-                    paddingLeft = 10, paddingRight = 8, paddingTop = 8, paddingBottom = 8,
-                    backgroundColor = PanelColor,
-                    borderBottomWidth = 1,
-                    borderBottomColor = LineColor
-                }
-            };
+            var header = HBox(10, 8, 8, 8);
+            header.style.backgroundColor = PanelColor;
+            header.style.borderBottomWidth = 1;
+            header.style.borderBottomColor = LineColor;
 
-            var icon = new Image { image = _fileIcon, scaleMode = ScaleMode.ScaleToFit };
-            icon.style.width = 18;
-            icon.style.height = 18;
-            icon.style.marginRight = 6;
-            header.Add(icon);
-
-            var title = new Label("Extract Bundles");
-            title.style.unityFontStyleAndWeight = FontStyle.Bold;
-            title.style.fontSize = 13;
-            header.Add(title);
-
+            header.Add(Icon(_fileIcon, 18, 6));
+            header.Add(new Label("Extract Bundles") { style = { unityFontStyleAndWeight = FontStyle.Bold, fontSize = 13 } });
             header.Add(new VisualElement { style = { flexGrow = 1 } });
+            header.Add(new Label(Plural(_allFiles.Count, "bundle")) { style = { color = MutedColor, marginRight = 4 } });
 
-            var count = new Label($"{_allFiles.Count} bundle{(_allFiles.Count == 1 ? string.Empty : "s")}");
-            count.style.color = MutedColor;
-            count.style.marginRight = 4;
-            header.Add(count);
-
-            _kebabButton = new Button(ToggleTypeMenu) { text = "⋮", tooltip = "Filter by asset type" };
-            _kebabButton.style.borderTopWidth = 0; _kebabButton.style.borderBottomWidth = 0;
-            _kebabButton.style.borderLeftWidth = 0; _kebabButton.style.borderRightWidth = 0;
-            _kebabButton.style.width = 24; _kebabButton.style.height = 22;
-            _kebabButton.style.fontSize = 15;
-            _kebabButton.style.borderTopLeftRadius = 3; _kebabButton.style.borderTopRightRadius = 3;
-            _kebabButton.style.borderBottomLeftRadius = 3; _kebabButton.style.borderBottomRightRadius = 3;
+            _kebabButton = new Button(ToggleTypeMenu) { text = "⋮", tooltip = "Filter by asset type", style = { width = 24, height = 22, fontSize = 15 } };
+            Border(_kebabButton.style, 0);
+            Radius(_kebabButton.style, 3);
             header.Add(_kebabButton);
             UpdateKebabIndicator();
-
             return header;
         }
 
         // Full-width, roomy search box with a magnifier, placeholder and clear button.
         private VisualElement BuildSearchBar()
         {
-            _searchBar = new VisualElement
-            {
-                style =
-                {
-                    flexDirection = FlexDirection.Row,
-                    alignItems = Align.Center,
-                    height = 30,
-                    marginLeft = 8, marginRight = 8, marginTop = 8, marginBottom = 6,
-                    paddingLeft = 8, paddingRight = 4,
-                    backgroundColor = FieldColor,
-                    borderTopLeftRadius = 6, borderTopRightRadius = 6, borderBottomLeftRadius = 6, borderBottomRightRadius = 6,
-                    borderTopWidth = 1, borderBottomWidth = 1, borderLeftWidth = 1, borderRightWidth = 1,
-                    borderTopColor = LineColor, borderBottomColor = LineColor, borderLeftColor = LineColor, borderRightColor = LineColor
-                }
-            };
+            var bar = HBox(8, 4, 0, 0);
+            bar.style.height = 30;
+            bar.style.marginLeft = 8; bar.style.marginRight = 8; bar.style.marginTop = 8; bar.style.marginBottom = 6;
+            bar.style.backgroundColor = FieldColor;
+            Border(bar.style, 1, LineColor);
+            Radius(bar.style, 6);
 
-            var magnifier = new Image { image = _searchIcon, scaleMode = ScaleMode.ScaleToFit, pickingMode = PickingMode.Ignore };
-            magnifier.style.width = 15;
-            magnifier.style.height = 15;
-            magnifier.style.marginRight = 6;
-            _searchBar.Add(magnifier);
+            Image magnifier = Icon(_searchIcon, 15, 6);
+            magnifier.pickingMode = PickingMode.Ignore;
+            bar.Add(magnifier);
 
-            _searchField = new TextField { value = _search };
-            _searchField.style.flexGrow = 1;
-            _searchField.style.marginTop = 0;
-            _searchField.style.marginBottom = 0;
-            _searchField.style.marginLeft = 0;
-            _searchField.style.marginRight = 0;
+            _searchField = new TextField { value = _search, style = { flexGrow = 1 } };
+            ZeroMargins(_searchField.style);
             var input = _searchField.Q("unity-text-input");
             if (input != null)
             {
                 input.style.backgroundColor = Color.clear;
-                input.style.borderTopWidth = 0;
-                input.style.borderBottomWidth = 0;
-                input.style.borderLeftWidth = 0;
-                input.style.borderRightWidth = 0;
+                Border(input.style, 0);
                 input.style.fontSize = 13;
                 input.style.paddingLeft = 0;
             }
             _searchField.RegisterValueChangedCallback(evt => OnSearchChanged(evt.newValue));
             _searchField.RegisterCallback<KeyDownEvent>(OnSearchKeyDown);
-            _searchBar.Add(_searchField);
+            bar.Add(_searchField);
 
             // Placeholder sits on top of the (empty) field and ignores clicks so focus still lands on the field.
             _placeholder = new Label("Search bundles by name or path")
             {
                 pickingMode = PickingMode.Ignore,
-                style =
-                {
-                    position = Position.Absolute,
-                    left = 29, top = 0, bottom = 0,
-                    unityTextAlign = TextAnchor.MiddleLeft,
-                    color = MutedColor,
-                    fontSize = 13
-                }
+                style = { position = Position.Absolute, left = 29, top = 0, bottom = 0, unityTextAlign = TextAnchor.MiddleLeft, color = MutedColor, fontSize = 13 }
             };
-            _placeholder.style.display = string.IsNullOrEmpty(_search) ? DisplayStyle.Flex : DisplayStyle.None;
-            _searchBar.Add(_placeholder);
+            bar.Add(_placeholder);
 
-            _clearButton = new Button(() => _searchField.value = string.Empty) { text = "✕" };
-            _clearButton.style.backgroundColor = Color.clear;
-            _clearButton.style.borderTopWidth = 0;
-            _clearButton.style.borderBottomWidth = 0;
-            _clearButton.style.borderLeftWidth = 0;
-            _clearButton.style.borderRightWidth = 0;
-            _clearButton.style.color = MutedColor;
-            _clearButton.style.width = 20;
-            _clearButton.style.display = string.IsNullOrEmpty(_search) ? DisplayStyle.None : DisplayStyle.Flex;
-            _searchBar.Add(_clearButton);
+            _clearButton = new Button(() => _searchField.value = string.Empty) { text = "✕", style = { backgroundColor = Color.clear, color = MutedColor, width = 20 } };
+            Border(_clearButton.style, 0);
+            bar.Add(_clearButton);
 
-            _searchBar.RegisterCallback<GeometryChangedEvent>(_ => { if (_dropdownVisible) PositionDropdown(); });
-
-            return _searchBar;
+            UpdateSearchChrome();
+            return bar;
         }
 
         private VisualElement BuildFooter()
         {
-            var footer = new VisualElement
-            {
-                style =
-                {
-                    flexDirection = FlexDirection.Row,
-                    alignItems = Align.Center,
-                    paddingLeft = 8, paddingRight = 8, paddingTop = 6, paddingBottom = 6,
-                    backgroundColor = PanelColor
-                }
-            };
+            var footer = HBox(8, 8, 6, 6);
+            footer.style.backgroundColor = PanelColor;
 
-            _statusLabel = new Label { style = { flexGrow = 1 } };
-            footer.Add(_statusLabel);
-
+            footer.Add(_statusLabel = new Label { style = { flexGrow = 1 } });
             footer.Add(GhostButton("Expand all", () => SetAllExpanded(true)));
             footer.Add(GhostButton("Collapse all", () => SetAllExpanded(false)));
-            footer.Add(GhostButton("Clear", ClearSelection));
-            footer.Add(GhostButton("Refresh", () => { RebuildTree(); BuildUI(); }));
+            footer.Add(GhostButton("Clear", () => { _allFiles.ForEach(f => f.Selected = false); RefreshList(); }));
+            footer.Add(GhostButton("Refresh", Reload));
 
-            _extractButton = new Button(ExtractSelected) { text = "Extract" };
-            _extractButton.style.marginLeft = 8;
-            _extractButton.style.paddingLeft = 14;
-            _extractButton.style.paddingRight = 14;
-            _extractButton.style.height = 24;
-            _extractButton.style.color = Color.white;
-            _extractButton.style.unityFontStyleAndWeight = FontStyle.Bold;
-            _extractButton.style.backgroundColor = Cobalt;
-            _extractButton.style.borderTopLeftRadius = 3;
-            _extractButton.style.borderTopRightRadius = 3;
-            _extractButton.style.borderBottomLeftRadius = 3;
-            _extractButton.style.borderBottomRightRadius = 3;
+            _extractButton = new Button(ExtractSelected)
+            {
+                text = "Extract",
+                style = { marginLeft = 8, paddingLeft = 14, paddingRight = 14, height = 24, color = Color.white, unityFontStyleAndWeight = FontStyle.Bold, backgroundColor = Cobalt }
+            };
+            Radius(_extractButton.style, 3);
             footer.Add(_extractButton);
-
             return footer;
         }
 
-        private static Button GhostButton(string text, Action action)
-        {
-            var b = new Button(action) { text = text };
-            b.style.marginLeft = 3;
-            b.style.backgroundColor = Color.clear;
-            b.style.borderTopWidth = 0;
-            b.style.borderBottomWidth = 0;
-            b.style.borderLeftWidth = 0;
-            b.style.borderRightWidth = 0;
-            b.style.color = MutedColor;
-            b.RegisterCallback<MouseEnterEvent>(_ => b.style.color = Pro ? Color.white : Color.black);
-            b.RegisterCallback<MouseLeaveEvent>(_ => b.style.color = MutedColor);
-            return b;
-        }
-
-        private void ShowEmptyState(VisualElement root)
+        private VisualElement BuildEmptyState()
         {
             var box = new VisualElement { style = { flexGrow = 1, justifyContent = Justify.Center, alignItems = Align.Center } };
-            bool configured = !string.IsNullOrEmpty(EngageAddressableSettings.GameRuntimePath);
-            var label = new Label(configured
+            box.Add(new Label(Configured
                 ? $"No .bundle files found under:\n{BuildPath}"
-                : "The path to your game dump's settings.json is not set.\nConfigure it in Divine Dragon settings first.");
-            label.style.unityTextAlign = TextAnchor.MiddleCenter;
-            label.style.color = MutedColor;
-            label.style.marginBottom = 10;
-            box.Add(label);
-            if (!configured)
-                box.Add(new Button(() => SettingsService.OpenProjectSettings("Project/Divine Dragon")) { text = "Open Settings" });
-            else
-                box.Add(new Button(() => { RebuildTree(); BuildUI(); }) { text = "Refresh" });
-            root.Add(box);
+                : "The path to your game dump's settings.json is not set.\nConfigure it in Divine Dragon settings first.")
+            {
+                style = { unityTextAlign = TextAnchor.MiddleCenter, color = MutedColor, marginBottom = 10 }
+            });
+            box.Add(Configured
+                ? new Button(Reload) { text = "Refresh" }
+                : new Button(() => SettingsService.OpenProjectSettings("Project/Divine Dragon")) { text = "Open Settings" });
+            return box;
         }
-
-        // --- Search / Spotlight dropdown ---------------------------------------------------
 
         private void OnSearchChanged(string text)
         {
             _search = text ?? string.Empty;
-            bool empty = string.IsNullOrEmpty(_search);
-            if (_placeholder != null)
-                _placeholder.style.display = empty ? DisplayStyle.Flex : DisplayStyle.None;
-            if (_clearButton != null)
-                _clearButton.style.display = empty ? DisplayStyle.None : DisplayStyle.Flex;
-
-            // Filter the main list as you type. The Spotlight dropdown path below is kept in this
-            // file but intentionally not wired up right now.
+            UpdateSearchChrome();
             RefreshList();
+        }
+
+        private void UpdateSearchChrome()
+        {
+            _placeholder.style.display = SearchActive ? DisplayStyle.None : DisplayStyle.Flex;
+            _clearButton.style.display = SearchActive ? DisplayStyle.Flex : DisplayStyle.None;
         }
 
         private void OnSearchKeyDown(KeyDownEvent evt)
         {
-            if (evt.keyCode == KeyCode.Escape)
-            {
-                _searchField.value = string.Empty;
-                evt.StopPropagation();
-            }
-            else if (evt.keyCode == KeyCode.Return || evt.keyCode == KeyCode.KeypadEnter)
-            {
-                if (_currentMatches.Count > 0)
-                    JumpToFile(_currentMatches[0]);
-                evt.StopPropagation();
-            }
+            if (evt.keyCode == KeyCode.Escape) _searchField.value = string.Empty;
+            else if (evt.keyCode != KeyCode.Return && evt.keyCode != KeyCode.KeypadEnter) return;
+            evt.StopPropagation();
         }
 
-        private void UpdateDropdown()
-        {
-            _currentMatches.Clear();
-            _currentMatches.AddRange(_allFiles
-                .Where(Matches)
-                .OrderBy(RelativePath, StringComparer.OrdinalIgnoreCase)
-                .Take(MaxMatches));
-
-            int totalMatches = _allFiles.Count(Matches);
-
-            _dropdownList.Clear();
-            if (_currentMatches.Count == 0)
-            {
-                _dropdownList.Add(InfoRow("No matches found"));
-            }
-            else
-            {
-                foreach (Node file in _currentMatches)
-                    _dropdownList.Add(BuildDropdownItem(file));
-                if (totalMatches > _currentMatches.Count)
-                    _dropdownList.Add(InfoRow($"{totalMatches - _currentMatches.Count} more… refine your search"));
-            }
-
-            ShowDropdown();
-        }
-
-        private Label InfoRow(string text)
-        {
-            var label = new Label(text);
-            label.style.color = MutedColor;
-            label.style.paddingLeft = 12;
-            label.style.paddingTop = 8;
-            label.style.paddingBottom = 8;
-            label.style.unityFontStyleAndWeight = FontStyle.Italic;
-            return label;
-        }
-
-        private VisualElement BuildDropdownItem(Node file)
-        {
-            var item = new VisualElement
-            {
-                style =
-                {
-                    flexDirection = FlexDirection.Row,
-                    alignItems = Align.Center,
-                    paddingLeft = 10, paddingRight = 10, paddingTop = 5, paddingBottom = 5
-                }
-            };
-
-            var icon = new Image { image = _fileIcon, scaleMode = ScaleMode.ScaleToFit, pickingMode = PickingMode.Ignore };
-            icon.style.width = 15;
-            icon.style.height = 15;
-            icon.style.marginRight = 8;
-            item.Add(icon);
-
-            string rel = RelativePath(file);
-            int slash = rel.LastIndexOf('/');
-            string dir = slash >= 0 ? rel.Substring(0, slash + 1) : string.Empty;
-            string name = slash >= 0 ? rel.Substring(slash + 1) : rel;
-
-            var text = new VisualElement { style = { flexGrow = 1, flexDirection = FlexDirection.Column } };
-            text.Add(HighlightedText(name, true, null, 12));
-            if (!string.IsNullOrEmpty(dir))
-                text.Add(HighlightedText(dir, false, MutedColor, 10));
-            item.Add(text);
-
-            item.RegisterCallback<MouseEnterEvent>(_ => item.style.backgroundColor = HoverColor);
-            item.RegisterCallback<MouseLeaveEvent>(_ => item.style.backgroundColor = Color.clear);
-            // MouseDown (not click) so the jump fires before the field loses focus.
-            item.RegisterCallback<MouseDownEvent>(evt => { JumpToFile(file); evt.StopPropagation(); });
-
-            return item;
-        }
-
-        // Split text into inline segments so the part matching the search query can be marked.
-        // (A UI Toolkit Label is single-styled, so highlighting means several little Labels in a row.)
-        private VisualElement HighlightedText(string text, bool bold, Color? baseColor, int fontSize)
-        {
-            var container = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap } };
-            AppendHighlighted(container, text, bold, baseColor, fontSize);
-            return container;
-        }
-
-        // Single-line highlighted text (no wrap, clips), for list rows where the height is fixed.
+        // Labels are single-styled, so a highlighted match is a row of Labels.
         private VisualElement HighlightedLine(string text, bool bold, Color? baseColor, int fontSize)
         {
             var line = new VisualElement { style = { flexDirection = FlexDirection.Row, overflow = Overflow.Hidden } };
-            AppendHighlighted(line, text, bold, baseColor, fontSize);
+            int start = 0;
+            if (SearchActive)
+            {
+                for (int found; (found = text.IndexOf(_search, start, StringComparison.OrdinalIgnoreCase)) >= 0; start = found + _search.Length)
+                {
+                    if (found > start)
+                        line.Add(Segment(text.Substring(start, found - start), bold, baseColor, fontSize, false));
+                    line.Add(Segment(text.Substring(found, _search.Length), bold, baseColor, fontSize, true));
+                }
+            }
+            if (!SearchActive || start < text.Length)
+                line.Add(Segment(text.Substring(start), bold, baseColor, fontSize, false));
             return line;
         }
 
-        // Fill a container with inline segments, marking the parts that match the search query.
-        // With no query it's just one plain segment.
-        private void AppendHighlighted(VisualElement container, string text, bool bold, Color? baseColor, int fontSize)
+        private static Label Segment(string s, bool bold, Color? baseColor, int fontSize, bool highlight)
         {
-            string query = _search;
-            if (string.IsNullOrEmpty(query))
+            var label = new Label(s)
             {
-                container.Add(Segment(text, bold, baseColor, fontSize, false));
-                return;
-            }
-
-            int start = 0;
-            while (start < text.Length)
-            {
-                int found = text.IndexOf(query, start, StringComparison.OrdinalIgnoreCase);
-                if (found < 0)
+                style =
                 {
-                    container.Add(Segment(text.Substring(start), bold, baseColor, fontSize, false));
-                    break;
+                    fontSize = fontSize, unityFontStyleAndWeight = bold || highlight ? FontStyle.Bold : FontStyle.Normal,
+                    paddingTop = 0, paddingBottom = 0, paddingLeft = 0, paddingRight = 0
                 }
-                if (found > start)
-                    container.Add(Segment(text.Substring(start, found - start), bold, baseColor, fontSize, false));
-                container.Add(Segment(text.Substring(found, query.Length), bold, baseColor, fontSize, true));
-                start = found + query.Length;
-            }
-        }
-
-        private Label Segment(string s, bool bold, Color? baseColor, int fontSize, bool highlight)
-        {
-            var label = new Label(s);
-            label.style.fontSize = fontSize;
-            label.style.unityFontStyleAndWeight = bold || highlight ? FontStyle.Bold : FontStyle.Normal;
-            label.style.marginTop = 0; label.style.marginBottom = 0;
-            label.style.marginLeft = 0; label.style.marginRight = 0;
-            label.style.paddingTop = 0; label.style.paddingBottom = 0;
-            label.style.paddingLeft = 0; label.style.paddingRight = 0;
+            };
+            ZeroMargins(label.style);
             if (highlight)
             {
                 label.style.color = Color.white;
                 label.style.backgroundColor = new Color(Cobalt.r, Cobalt.g, Cobalt.b, 0.85f);
-                label.style.borderTopLeftRadius = 2; label.style.borderTopRightRadius = 2;
-                label.style.borderBottomLeftRadius = 2; label.style.borderBottomRightRadius = 2;
+                Radius(label.style, 2);
             }
-            else if (baseColor.HasValue)
-            {
-                label.style.color = baseColor.Value;
-            }
+            else if (baseColor.HasValue) label.style.color = baseColor.Value;
             return label;
         }
 
-        private void ShowDropdown()
-        {
-            HideTypeMenu();
-            _dropdown.style.display = DisplayStyle.Flex;
-            _dropdownVisible = true;
-            PositionDropdown();
-        }
+        private bool IsFileVisible(Node file) => !FilterActive || _typeFilter.Contains(file.TypeName ?? UntypedKey);
 
-        private void HideDropdown()
-        {
-            if (_dropdown != null)
-                _dropdown.style.display = DisplayStyle.None;
-            _dropdownVisible = false;
-        }
-
-        // Anchor the popup right under the search bar, matched to its width.
-        private void PositionDropdown()
-        {
-            if (_searchBar == null || _dropdown == null)
-                return;
-            Rect wb = _searchBar.worldBound;
-            if (float.IsNaN(wb.x) || wb.width <= 0)
-                return;
-            Vector2 topLeft = rootVisualElement.WorldToLocal(new Vector2(wb.xMin, wb.yMax + 2f));
-            _dropdown.style.left = topLeft.x;
-            _dropdown.style.top = topLeft.y;
-            _dropdown.style.width = wb.width;
-        }
-
-        // --- Type filter (⋮ menu) ----------------------------------------------------------
-
-        private bool FilterActive => _typeFilter.Count > 0;
-
-        private bool IsFileVisible(Node file)
-        {
-            return !FilterActive || _typeFilter.Contains(file.TypeName ?? UntypedKey);
-        }
+        private static string DisplayType(string type) => type == UntypedKey ? "Other (untyped)" : type;
 
         private void ToggleTypeMenu()
         {
@@ -676,111 +375,9 @@ namespace DivineDragon
                 HideTypeMenu();
                 return;
             }
-            HideDropdown();
             _typeSearch = string.Empty;
             EnsureTypesLoaded();
             PopulateTypeMenu();
-            ShowTypeMenu();
-        }
-
-        private void PopulateTypeMenu()
-        {
-            _typeMenu.Clear();
-
-            var title = new Label("Filter by asset type");
-            title.style.unityFontStyleAndWeight = FontStyle.Bold;
-            title.style.paddingLeft = 10; title.style.paddingRight = 10;
-            title.style.paddingTop = 8; title.style.paddingBottom = 6;
-            _typeMenu.Add(title);
-
-            if (!_typesLoaded)
-            {
-                var info = new Label("Couldn't load the game catalog. Check the console for details.");
-                info.style.whiteSpace = WhiteSpace.Normal;
-                info.style.color = MutedColor;
-                info.style.paddingLeft = 10; info.style.paddingRight = 10; info.style.paddingBottom = 8;
-                _typeMenu.Add(info);
-                return;
-            }
-
-            var typeSearch = new TextField { value = _typeSearch, tooltip = "Filter the type list" };
-            typeSearch.style.marginLeft = 8; typeSearch.style.marginRight = 8; typeSearch.style.marginBottom = 4;
-            var typeInput = typeSearch.Q("unity-text-input");
-            if (typeInput != null) typeInput.style.fontSize = 12;
-            typeSearch.RegisterValueChangedCallback(evt => { _typeSearch = evt.newValue ?? string.Empty; RefreshTypeList(); });
-            _typeMenu.Add(typeSearch);
-
-            var actions = new VisualElement { style = { flexDirection = FlexDirection.Row, paddingLeft = 8, paddingBottom = 4 } };
-            actions.Add(GhostButton("Select all", () =>
-            {
-                _typeFilter.Clear();
-                _typeFilter.UnionWith(_availableTypes);
-                AfterFilterChanged();
-            }));
-            actions.Add(GhostButton("Clear filter", () =>
-            {
-                _typeFilter.Clear();
-                AfterFilterChanged();
-            }));
-            _typeMenu.Add(actions);
-
-            _typeMenuList = new ScrollView { style = { maxHeight = 300 } };
-            _typeMenu.Add(_typeMenuList);
-            RefreshTypeList();
-        }
-
-        // Rebuild just the type checkbox rows, honouring the little in-menu search. Kept separate
-        // from PopulateTypeMenu so typing in that box doesn't recreate (and unfocus) it.
-        private void RefreshTypeList()
-        {
-            if (_typeMenuList == null)
-                return;
-            _typeMenuList.Clear();
-
-            List<string> shown = string.IsNullOrEmpty(_typeSearch)
-                ? _availableTypes
-                : _availableTypes.Where(t => DisplayType(t).IndexOf(_typeSearch, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
-
-            if (shown.Count == 0)
-            {
-                _typeMenuList.Add(InfoRow("No types match"));
-                return;
-            }
-
-            foreach (string type in shown)
-            {
-                string captured = type;
-                var toggle = new Toggle { text = DisplayType(type) };
-                toggle.SetValueWithoutNotify(_typeFilter.Contains(type));
-                toggle.style.paddingLeft = 10; toggle.style.paddingRight = 10;
-                toggle.style.paddingTop = 2; toggle.style.paddingBottom = 2;
-                toggle.RegisterValueChangedCallback(evt =>
-                {
-                    if (evt.newValue) _typeFilter.Add(captured);
-                    else _typeFilter.Remove(captured);
-                    UpdateKebabIndicator();
-                    RefreshList();
-                });
-                _typeMenuList.Add(toggle);
-            }
-        }
-
-        // Re-tick the menu toggles and repaint the tree after a bulk filter change.
-        private void AfterFilterChanged()
-        {
-            UpdateKebabIndicator();
-            RefreshList();
-            RefreshTypeList();
-            PositionTypeMenu();
-        }
-
-        private static string DisplayType(string type)
-        {
-            return type == UntypedKey ? "Other (untyped)" : type;
-        }
-
-        private void ShowTypeMenu()
-        {
             _typeMenu.style.display = DisplayStyle.Flex;
             _typeMenuVisible = true;
             PositionTypeMenu();
@@ -788,19 +385,85 @@ namespace DivineDragon
 
         private void HideTypeMenu()
         {
-            if (_typeMenu != null)
-                _typeMenu.style.display = DisplayStyle.None;
+            if (_typeMenu != null) _typeMenu.style.display = DisplayStyle.None;
             _typeMenuVisible = false;
+        }
+
+        private void PopulateTypeMenu()
+        {
+            _typeMenu.Clear();
+            _typeMenu.Add(new Label("Filter by asset type")
+            {
+                style = { unityFontStyleAndWeight = FontStyle.Bold, paddingLeft = 10, paddingRight = 10, paddingTop = 8, paddingBottom = 6 }
+            });
+
+            if (!_typesLoaded)
+            {
+                _typeMenu.Add(new Label("Couldn't load the game catalog. Check the console for details.")
+                {
+                    style = { whiteSpace = WhiteSpace.Normal, color = MutedColor, paddingLeft = 10, paddingRight = 10, paddingBottom = 8 }
+                });
+                return;
+            }
+
+            var typeSearch = new TextField { value = _typeSearch, tooltip = "Filter the type list", style = { marginLeft = 8, marginRight = 8, marginBottom = 4 } };
+            var typeInput = typeSearch.Q("unity-text-input");
+            if (typeInput != null) typeInput.style.fontSize = 12;
+            typeSearch.RegisterValueChangedCallback(evt => { _typeSearch = evt.newValue ?? string.Empty; RefreshTypeList(); });
+            _typeMenu.Add(typeSearch);
+
+            var actions = new VisualElement { style = { flexDirection = FlexDirection.Row, paddingLeft = 8, paddingBottom = 4 } };
+            actions.Add(GhostButton("Select all", () => SetTypeFilter(_availableTypes)));
+            actions.Add(GhostButton("Clear filter", () => SetTypeFilter(Enumerable.Empty<string>())));
+            _typeMenu.Add(actions);
+
+            _typeMenu.Add(_typeMenuList = new ScrollView { style = { maxHeight = 300 } });
+            RefreshTypeList();
+        }
+
+        // Separate from PopulateTypeMenu so typing in the menu's search box doesn't recreate it.
+        private void RefreshTypeList()
+        {
+            if (_typeMenuList == null) return;
+            _typeMenuList.Clear();
+
+            List<string> shown = _availableTypes.Where(t => DisplayType(t).IndexOf(_typeSearch, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+            if (shown.Count == 0)
+                _typeMenuList.Add(new Label("No types match")
+                {
+                    style = { color = MutedColor, paddingLeft = 12, paddingTop = 8, paddingBottom = 8, unityFontStyleAndWeight = FontStyle.Italic }
+                });
+
+            foreach (string type in shown)
+            {
+                var toggle = new Toggle { text = DisplayType(type), style = { paddingLeft = 10, paddingRight = 10, paddingTop = 2, paddingBottom = 2 } };
+                toggle.SetValueWithoutNotify(_typeFilter.Contains(type));
+                toggle.RegisterValueChangedCallback(evt =>
+                {
+                    if (evt.newValue) _typeFilter.Add(type);
+                    else _typeFilter.Remove(type);
+                    UpdateKebabIndicator();
+                    RefreshList();
+                });
+                _typeMenuList.Add(toggle);
+            }
+        }
+
+        private void SetTypeFilter(IEnumerable<string> types)
+        {
+            _typeFilter.Clear();
+            _typeFilter.UnionWith(types);
+            UpdateKebabIndicator();
+            RefreshList();
+            RefreshTypeList();
+            PositionTypeMenu();
         }
 
         // Anchor the menu under the ⋮ button, right edge aligned with it.
         private void PositionTypeMenu()
         {
-            if (_kebabButton == null || _typeMenu == null)
-                return;
             Rect wb = _kebabButton.worldBound;
-            if (float.IsNaN(wb.x))
-                return;
+            if (float.IsNaN(wb.x)) return;
             const float width = 250f;
             Vector2 topRight = rootVisualElement.WorldToLocal(new Vector2(wb.xMax, wb.yMax + 2f));
             _typeMenu.style.width = width;
@@ -808,195 +471,92 @@ namespace DivineDragon
             _typeMenu.style.top = topRight.y;
         }
 
-        private bool EnsureTypesLoaded()
+        private void EnsureTypesLoaded()
         {
-            if (_typesLoaded)
-                return true;
-
-            // Only the very first catalog load costs anything. Once CBT is initialized the map is
-            // already in memory, so don't flash a progress bar for a no-op.
+            if (_typesLoaded) return;
+            // Only the first catalog load is slow; no progress bar once CBT is loaded.
             bool needsLoad = !CBT.Initialized;
-            if (needsLoad)
-                EditorUtility.DisplayProgressBar("Dumper", "Loading game catalog...", 0.35f);
+            if (needsLoad) EditorUtility.DisplayProgressBar("Dumper", "Loading game catalog...", 0.35f);
             try
             {
-                if (!Dumper.Initialize())
-                {
-                    EditorUtility.DisplayDialog("Filter by type",
-                        "Couldn't load the game catalog. Check the console for details.", "OK");
-                    return false;
-                }
-
-                AssignTypesFromCatalog();
-                return true;
+                if (Dumper.Initialize()) AssignTypesFromCatalog();
+                else
+                    EditorUtility.DisplayDialog("Filter by type", "Couldn't load the game catalog. Check the console for details.", "OK");
             }
             catch (Exception ex)
             {
                 Debug.LogError($"Failed to load asset types: {ex}");
                 EditorUtility.DisplayDialog("Filter by type", $"Failed to load asset types:\n{ex.Message}", "OK");
-                return false;
             }
             finally
             {
-                if (needsLoad)
-                    EditorUtility.ClearProgressBar();
+                if (needsLoad) EditorUtility.ClearProgressBar();
             }
         }
 
-        // Tag every file node with its catalog type. Cheap once CBT is initialized (in-memory lookup).
         private void AssignTypesFromCatalog()
         {
             foreach (Node file in _allFiles)
                 file.TypeName = CBT.GetTypeForBundlePath(file.FullPath);
-            BuildTypeCounts();
-            _typesLoaded = true;
-        }
 
-        private void BuildTypeCounts()
-        {
-            _typeCounts.Clear();
-            foreach (Node file in _allFiles)
-            {
-                string key = file.TypeName ?? UntypedKey;
-                _typeCounts[key] = (_typeCounts.TryGetValue(key, out int c) ? c : 0) + 1;
-            }
-
+            var types = new HashSet<string>(_allFiles.Select(f => f.TypeName ?? UntypedKey));
             _availableTypes.Clear();
-            _availableTypes.AddRange(_typeCounts.Keys
-                .Where(k => k != UntypedKey)
-                .OrderBy(k => k, StringComparer.OrdinalIgnoreCase));
-            if (_typeCounts.ContainsKey(UntypedKey))
-                _availableTypes.Add(UntypedKey);
+            _availableTypes.AddRange(types.Where(k => k != UntypedKey).OrderBy(k => k, StringComparer.OrdinalIgnoreCase));
+            if (types.Contains(UntypedKey)) _availableTypes.Add(UntypedKey);
+            _typesLoaded = true;
         }
 
         private void UpdateKebabIndicator()
         {
-            if (_kebabButton == null)
-                return;
-            bool active = FilterActive;
-            _kebabButton.text = active ? $"⋮ {_typeFilter.Count}" : "⋮";
-            _kebabButton.style.color = active ? (StyleColor)Color.white : (StyleColor)MutedColor;
-            _kebabButton.style.backgroundColor = active ? (StyleColor)Cobalt : (StyleColor)Color.clear;
+            _kebabButton.text = FilterActive ? $"⋮ {_typeFilter.Count}" : "⋮";
+            _kebabButton.style.color = FilterActive ? Color.white : MutedColor;
+            _kebabButton.style.backgroundColor = FilterActive ? Cobalt : Color.clear;
         }
-
-        // --- Popup dismissal ---------------------------------------------------------------
 
         private void OnRootMouseDown(MouseDownEvent evt)
         {
             var target = evt.target as VisualElement;
-            if (_dropdownVisible && !IsWithin(target, _dropdown) && !IsWithin(target, _searchBar))
-                HideDropdown();
-            if (_typeMenuVisible && !IsWithin(target, _typeMenu) && !IsWithin(target, _kebabButton))
-                HideTypeMenu();
+            if (_typeMenuVisible && !IsWithin(target, _typeMenu) && !IsWithin(target, _kebabButton)) HideTypeMenu();
         }
 
         private static bool IsWithin(VisualElement element, VisualElement ancestor)
         {
             for (VisualElement e = element; e != null; e = e.parent)
-                if (e == ancestor)
-                    return true;
+                if (e == ancestor) return true;
             return false;
         }
 
-        // Expand the file's folders, close the search, then scroll to and flash the row.
-        private void JumpToFile(Node file)
-        {
-            for (Node p = file.Parent; p != null && p != _root; p = p.Parent)
-                p.Expanded = true;
-
-            _highlightNode = file;
-            _searchField.SetValueWithoutNotify(string.Empty);
-            _search = string.Empty;
-            if (_placeholder != null) _placeholder.style.display = DisplayStyle.Flex;
-            if (_clearButton != null) _clearButton.style.display = DisplayStyle.None;
-            HideDropdown();
-
-            RefreshList();
-
-            int index = _visibleRows.FindIndex(r => r.Node == file);
-            if (index >= 0)
-                rootVisualElement.schedule.Execute(() => ScrollToIndex(index)).ExecuteLater(16);
-
-            // Let the highlight linger for a moment, then fade it back to normal.
-            rootVisualElement.schedule.Execute(() =>
-            {
-                if (_highlightNode == file)
-                {
-                    _highlightNode = null;
-                    RefreshList();
-                }
-            }).ExecuteLater(1600);
-        }
-
-        private void ScrollToIndex(int index)
-        {
-            var scroll = _listView?.Q<ScrollView>();
-            if (scroll == null)
-                return;
-            float viewport = _listView.resolvedStyle.height;
-            float target = index * RowHeight - viewport / 2f + RowHeight / 2f;
-            scroll.scrollOffset = new Vector2(scroll.scrollOffset.x, Mathf.Max(0f, target));
-        }
-
-        // --- Tree rows ---------------------------------------------------------------------
-
-        // Reusable row: [arrow] [icon] [checkbox] [name] [count badge]. bindRow fills it in per node.
+        // Reusable row: [arrow] [icon] [checkbox] [name] [type] ... [count badge]. BindRow fills it in per node.
         private VisualElement MakeRow()
         {
-            var row = new RowElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center } };
-            row.style.paddingRight = 8;
+            var row = new RowElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center, paddingRight = 8 } };
 
-            var arrow = new Label { name = "arrow" };
-            arrow.style.width = 14;
-            arrow.style.unityTextAlign = TextAnchor.MiddleCenter;
-            arrow.style.color = MutedColor;
+            var arrow = new Label { name = "arrow", style = { width = 14, unityTextAlign = TextAnchor.MiddleCenter, color = MutedColor } };
             arrow.RegisterCallback<MouseDownEvent>(_ => ToggleExpand(row.userData as Node));
             row.Add(arrow);
 
-            var icon = new Image { name = "icon", scaleMode = ScaleMode.ScaleToFit };
-            icon.style.width = 16;
-            icon.style.height = 16;
-            icon.style.marginRight = 4;
+            Image icon = Icon(null, 16, 4);
+            icon.name = "icon";
             row.Add(icon);
 
-            var toggle = new Toggle { name = "toggle" };
-            toggle.style.marginRight = 2;
+            var toggle = new Toggle { name = "toggle", style = { marginRight = 2 } };
             toggle.RegisterValueChangedCallback(evt => OnToggleChanged(row.userData as Node, evt.newValue));
             row.Add(toggle);
 
-            // A container (not a plain Label) so the search match can be highlighted as segments,
-            // and can stack into the two-line filename + path entry while searching.
+            // A container rather than a Label so the search match can be highlighted.
             var label = new VisualElement { name = "label", style = { flexDirection = FlexDirection.Column, justifyContent = Justify.Center, flexShrink = 1, overflow = Overflow.Hidden } };
-            label.RegisterCallback<MouseDownEvent>(_ =>
-            {
-                var node = row.userData as Node;
-                if (node != null && node.IsFolder)
-                    ToggleExpand(node);
-            });
+            label.RegisterCallback<MouseDownEvent>(_ => ToggleExpand(row.userData as Node));
             row.Add(label);
 
-            var typeTag = new Label { name = "type" };
-            typeTag.style.color = MutedColor;
-            typeTag.style.fontSize = 10;
-            typeTag.style.marginLeft = 6;
-            row.Add(typeTag);
+            row.Add(new Label { name = "type", style = { color = MutedColor, fontSize = 10, marginLeft = 6 } });
+            row.Add(new VisualElement { style = { flexGrow = 1 } });
 
-            row.Add(new VisualElement { name = "spacer", style = { flexGrow = 1 } });
-
-            var badge = new Label { name = "badge" };
-            badge.style.fontSize = 10;
-            badge.style.paddingLeft = 6;
-            badge.style.paddingRight = 6;
-            badge.style.borderTopLeftRadius = 8;
-            badge.style.borderTopRightRadius = 8;
-            badge.style.borderBottomLeftRadius = 8;
-            badge.style.borderBottomRightRadius = 8;
-            badge.style.unityTextAlign = TextAnchor.MiddleCenter;
+            var badge = new Label { name = "badge", style = { fontSize = 10, paddingLeft = 6, paddingRight = 6, unityTextAlign = TextAnchor.MiddleCenter } };
+            Radius(badge.style, 8);
             row.Add(badge);
 
             row.RegisterCallback<MouseEnterEvent>(_ => row.style.backgroundColor = HoverColor);
             row.RegisterCallback<MouseLeaveEvent>(_ => row.style.backgroundColor = row.BaseColor);
-
             return row;
         }
 
@@ -1007,80 +567,48 @@ namespace DivineDragon
             var rowElement = (RowElement)element;
             rowElement.userData = node;
             rowElement.style.paddingLeft = 6 + row.Depth * 14;
-
-            if (node == _highlightNode)
-                rowElement.BaseColor = new Color(Cobalt.r, Cobalt.g, Cobalt.b, 0.35f);
-            else
-                rowElement.BaseColor = index % 2 == 1 ? StripeColor : Color.clear;
-            rowElement.style.backgroundColor = rowElement.BaseColor;
+            rowElement.style.backgroundColor = rowElement.BaseColor = index % 2 == 1 ? StripeColor : Color.clear;
 
             var arrow = element.Q<Label>("arrow");
-            var icon = element.Q<Image>("icon");
-            var toggle = element.Q<Toggle>("toggle");
-            var label = element.Q<VisualElement>("label");
-            var typeTag = element.Q<Label>("type");
-            var badge = element.Q<Label>("badge");
-
-            arrow.text = node.IsFolder ? ((node.Expanded || FilterActive) ? "▾" : "▸") : string.Empty;
+            arrow.text = node.IsFolder ? (node.Expanded || FilterActive ? "▾" : "▸") : string.Empty;
             arrow.visible = node.IsFolder;
-            icon.image = node.IsFolder ? _folderIcon : _fileIcon;
+            element.Q<Image>("icon").image = node.IsFolder ? _folderIcon : _fileIcon;
 
-            // Tree rows show the plain name. Search rows use the two-line entry (bold filename on
-            // top, muted path underneath), both with the matched substring highlighted.
+            var label = element.Q<VisualElement>("label");
             label.Clear();
             if (SearchActive && !node.IsFolder)
             {
                 string rel = RelativePath(node);
                 int slash = rel.LastIndexOf('/');
-                string dir = slash >= 0 ? rel.Substring(0, slash + 1) : string.Empty;
-                string name = slash >= 0 ? rel.Substring(slash + 1) : rel;
-                label.Add(HighlightedLine(name, true, null, 12));
-                if (!string.IsNullOrEmpty(dir))
-                    label.Add(HighlightedLine(dir, false, MutedColor, 10));
+                label.Add(HighlightedLine(rel.Substring(slash + 1), true, null, 12));
+                if (slash >= 0) label.Add(HighlightedLine(rel.Substring(0, slash + 1), false, MutedColor, 10));
             }
-            else
-            {
-                label.Add(HighlightedLine(node.Name, false, null, 12));
-            }
+            else label.Add(HighlightedLine(node.Name, false, null, 12));
 
-            if (node.IsFolder)
-            {
-                int total = _folderTotal.TryGetValue(node, out int t) ? t : 0;
-                int sel = _folderSelected.TryGetValue(node, out int s) ? s : 0;
-                toggle.SetValueWithoutNotify(sel == total && total > 0);
-
-                typeTag.text = string.Empty;
-                badge.style.display = DisplayStyle.Flex;
-                if (sel > 0)
-                {
-                    badge.text = $"{sel} / {total}";
-                    badge.style.color = Color.white;
-                    badge.style.backgroundColor = Cobalt;
-                }
-                else
-                {
-                    badge.text = total.ToString();
-                    badge.style.color = MutedColor;
-                    badge.style.backgroundColor = Pro ? new Color(1, 1, 1, 0.08f) : new Color(0, 0, 0, 0.08f);
-                }
-            }
-            else
+            var toggle = element.Q<Toggle>("toggle");
+            var badge = element.Q<Label>("badge");
+            element.Q<Label>("type").text = !node.IsFolder && _typesLoaded ? node.TypeName ?? string.Empty : string.Empty;
+            badge.style.display = node.IsFolder ? DisplayStyle.Flex : DisplayStyle.None;
+            if (!node.IsFolder)
             {
                 toggle.SetValueWithoutNotify(node.Selected);
-                typeTag.text = _typesLoaded ? (node.TypeName ?? string.Empty) : string.Empty;
-                badge.style.display = DisplayStyle.None;
                 badge.text = string.Empty;
+                return;
             }
+
+            _folderCounts.TryGetValue(node, out var counts);
+            toggle.SetValueWithoutNotify(counts.selected == counts.total && counts.total > 0);
+            bool any = counts.selected > 0;
+            badge.text = any ? $"{counts.selected} / {counts.total}" : counts.total.ToString();
+            badge.style.color = any ? Color.white : MutedColor;
+            badge.style.backgroundColor = any ? Cobalt : BadgeColor;
         }
 
         private void OnToggleChanged(Node node, bool value)
         {
-            if (node == null)
-                return;
-            if (node.IsFolder)
-                SetSelectedRecursive(node, value);
-            else
-                node.Selected = value;
+            if (node == null) return;
+            if (node.IsFolder) SetSelectedRecursive(node, value);
+            else node.Selected = value;
             RefreshList();
         }
 
@@ -1088,83 +616,58 @@ namespace DivineDragon
         private void SetSelectedRecursive(Node folder, bool value)
         {
             foreach (Node child in folder.Children)
-            {
-                if (child.IsFolder)
-                    SetSelectedRecursive(child, value);
-                else if (IsFileVisible(child))
-                    child.Selected = value;
-            }
+                if (child.IsFolder) SetSelectedRecursive(child, value);
+                else if (IsFileVisible(child)) child.Selected = value;
         }
 
         private void ToggleExpand(Node node)
         {
-            if (node == null || !node.IsFolder || FilterActive)
-                return;
+            if (node == null || !node.IsFolder || FilterActive) return;
             node.Expanded = !node.Expanded;
             RefreshList();
         }
 
         private void SetAllExpanded(bool expanded)
         {
-            SetExpandedRecursive(_root, expanded);
-            RefreshList();
-        }
-
-        private static void SetExpandedRecursive(Node node, bool expanded)
-        {
-            foreach (Node child in node.Children)
+            void Walk(Node parent)
             {
-                if (!child.IsFolder)
-                    continue;
-                child.Expanded = expanded;
-                SetExpandedRecursive(child, expanded);
+                foreach (Node folder in parent.Children.Where(n => n.IsFolder))
+                {
+                    folder.Expanded = expanded;
+                    Walk(folder);
+                }
             }
-        }
-
-        private void ClearSelection()
-        {
-            foreach (Node file in _allFiles)
-                file.Selected = false;
+            Walk(_root);
             RefreshList();
         }
 
         // Recompute counts, rebuild the flattened visible list, repaint.
         private void RefreshList()
         {
-            _folderTotal.Clear();
-            _folderSelected.Clear();
+            _folderCounts.Clear();
             CountFolder(_root);
 
             _visibleRows.Clear();
-            if (SearchActive)
-                BuildFlatSearchRows();
-            else
-                BuildTreeRows(_root, 0);
+            if (SearchActive) // Flat list of matching bundles.
+                _visibleRows.AddRange(_allFiles
+                    .Where(f => RelativePath(f).IndexOf(_search, StringComparison.OrdinalIgnoreCase) >= 0 && IsFileVisible(f))
+                    .OrderBy(RelativePath, StringComparer.OrdinalIgnoreCase)
+                    .Select(f => new Row { Node = f, Depth = 0 }));
+            else BuildTreeRows(_root, 0);
 
-            if (_listView != null)
-            {
-                // Taller rows while searching so the two-line filename + path entry fits.
-                int rowHeight = SearchActive ? SearchRowHeight : (int)RowHeight;
-                if (_listView.itemHeight != rowHeight)
-                    _listView.itemHeight = rowHeight;
-                _listView.itemsSource = _visibleRows;
-                _listView.Refresh();
-            }
+            if (_listView == null) return;
+            // Taller rows while searching so the two-line filename + path entry fits.
+            int rowHeight = SearchActive ? SearchRowHeight : RowHeight;
+            if (_listView.itemHeight != rowHeight) _listView.itemHeight = rowHeight;
+            _listView.itemsSource = _visibleRows;
+            _listView.Refresh();
 
             int total = _allFiles.Count(f => f.Selected);
-            if (_statusLabel != null)
-            {
-                _statusLabel.text = total > 0
-                    ? $"{total} bundle{(total == 1 ? string.Empty : "s")} selected"
-                    : "Nothing selected";
-                _statusLabel.style.color = total > 0 ? (StyleColor)Color.white : (StyleColor)MutedColor;
-                _statusLabel.style.unityFontStyleAndWeight = total > 0 ? FontStyle.Bold : FontStyle.Normal;
-            }
-            if (_extractButton != null)
-            {
-                _extractButton.text = total > 0 ? $"Extract  ({total})" : "Extract";
-                _extractButton.SetEnabled(total > 0);
-            }
+            _statusLabel.text = total > 0 ? Plural(total, "bundle") + " selected" : "Nothing selected";
+            _statusLabel.style.color = total > 0 ? Color.white : MutedColor;
+            _statusLabel.style.unityFontStyleAndWeight = total > 0 ? FontStyle.Bold : FontStyle.Normal;
+            _extractButton.text = total > 0 ? $"Extract  ({total})" : "Extract";
+            _extractButton.SetEnabled(total > 0);
         }
 
         // Per-folder visible + selected counts, both aware of the active type filter.
@@ -1175,21 +678,17 @@ namespace DivineDragon
                 bool visible = IsFileVisible(node);
                 return (visible ? 1 : 0, visible && node.Selected ? 1 : 0);
             }
-
             int total = 0, selected = 0;
             foreach (Node child in node.Children)
             {
-                var counts = CountFolder(child);
-                total += counts.total;
-                selected += counts.selected;
+                var (t, s) = CountFolder(child);
+                total += t;
+                selected += s;
             }
-            _folderTotal[node] = total;
-            _folderSelected[node] = selected;
-            return (total, selected);
+            return _folderCounts[node] = (total, selected);
         }
 
-        // Emit folder rows and recurse. With a filter on, force branches open and prune folders
-        // that hold nothing matching.
+        // With a filter on, branches are forced open and empty folders pruned.
         private bool BuildTreeRows(Node folder, int depth)
         {
             bool emitted = false;
@@ -1200,10 +699,8 @@ namespace DivineDragon
                     int before = _visibleRows.Count;
                     _visibleRows.Add(new Row { Node = child, Depth = depth });
                     bool sub = (FilterActive || child.Expanded) && BuildTreeRows(child, depth + 1);
-                    if (FilterActive && !sub)
-                        _visibleRows.RemoveRange(before, _visibleRows.Count - before);
-                    else
-                        emitted = true;
+                    if (FilterActive && !sub) _visibleRows.RemoveRange(before, _visibleRows.Count - before);
+                    else emitted = true;
                 }
                 else if (IsFileVisible(child))
                 {
@@ -1212,26 +709,6 @@ namespace DivineDragon
                 }
             }
             return emitted;
-        }
-
-        private bool SearchActive => !string.IsNullOrEmpty(_search);
-
-        // While searching we drop the folder hierarchy and just list the matching bundles flat,
-        // each showing its relative path so they stay easy to tell apart. Respects the type filter.
-        private void BuildFlatSearchRows()
-        {
-            foreach (Node file in _allFiles
-                .Where(f => Matches(f) && IsFileVisible(f))
-                .OrderBy(RelativePath, StringComparer.OrdinalIgnoreCase))
-            {
-                _visibleRows.Add(new Row { Node = file, Depth = 0 });
-            }
-        }
-
-        private bool Matches(Node file)
-        {
-            return file.Name.IndexOf(_search, StringComparison.OrdinalIgnoreCase) >= 0
-                   || RelativePath(file).IndexOf(_search, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private string RelativePath(Node file)
@@ -1250,34 +727,26 @@ namespace DivineDragon
                 EditorUtility.DisplayDialog("Extract Bundles", "Select at least one bundle to extract.", "OK");
                 return;
             }
-
-            if (!EditorUtility.DisplayDialog("Extract Bundles",
-                    $"Extract {paths.Length} bundle{(paths.Length == 1 ? string.Empty : "s")} (dependencies included)?",
-                    "Extract", "Cancel"))
+            if (!EditorUtility.DisplayDialog("Extract Bundles", $"Extract {Plural(paths.Length, "bundle")} (dependencies included)?", "Extract", "Cancel"))
                 return;
 
-            EditorUtility.DisplayProgressBar("Dumper", "Starting AssetRipper...", 0.1f);
             try
             {
                 if (!Dumper.Initialize())
                 {
-                    EditorUtility.DisplayDialog("Error", "Dumper failed to initialize. Check the console for details.", "OK");
+                    ShowError("Dumper failed to initialize. Check the console for details.");
                     return;
                 }
-
-                bool success = Dumper.ExtractAssets(paths);
-                EditorUtility.DisplayDialog(success ? "Success" : "Error",
-                    success ? "Assets extracted successfully." : "Failed to extract assets. Check the console for details.",
-                    "OK");
+                ExtractionRequest request = Dumper.ExtractAssetsInBackground(paths);
+                if (request == null) ShowError("Failed to start the extraction. Check the console for details.");
+                else
+                    request.Completed += r => EditorUtility.DisplayDialog(r.Succeeded ? "Success" : "Error",
+                        r.Succeeded ? "Assets extracted successfully." : "Failed to extract assets. Check the console for details.", "OK");
             }
             catch (Exception ex)
             {
                 Debug.LogError($"Error running AssetRipper: {ex}");
-                EditorUtility.DisplayDialog("Error", $"Error running AssetRipper:\n{ex.Message}", "OK");
-            }
-            finally
-            {
-                EditorUtility.ClearProgressBar();
+                ShowError($"Error running AssetRipper:\n{ex.Message}");
             }
         }
     }

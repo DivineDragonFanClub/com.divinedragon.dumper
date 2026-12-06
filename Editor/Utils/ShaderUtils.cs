@@ -11,63 +11,41 @@ namespace DivineDragon
     {
         private static readonly Regex ShaderNameRegex = new Regex(@"Shader\s+""([^""]+)""", RegexOptions.Compiled | RegexOptions.Multiline);
 
-        public static HashSet<string> GetExistingShaderNames()
+        /// <summary>Name -> GUID of every .shader file in the project, packages included.</summary>
+        public static Dictionary<string, string> GetExistingShaderGuids()
         {
-            var shaderNames = new HashSet<string>(StringComparer.Ordinal);
-
-            // Read shader names directly from disk instead of LoadAssetAtPath<Shader>, which
-            // force-compiles every shader in the project and dominates extraction time on URP/HDRP projects.
-            var shaderGuids = AssetDatabase.FindAssets("t:Shader");
-            foreach (var guid in shaderGuids)
+            var shaderGuids = new Dictionary<string, string>(StringComparer.Ordinal);
+            // Names are read from disk: LoadAssetAtPath<Shader> force-compiles every shader in the project.
+            foreach (var guid in AssetDatabase.FindAssets("t:Shader"))
             {
                 var path = AssetDatabase.GUIDToAssetPath(guid);
-                if (string.IsNullOrEmpty(path))
-                {
+                if (!IsShaderFile(path))
                     continue;
-                }
-
-                if (!path.EndsWith(".shader", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
                 var shaderName = ExtractShaderName(path);
-                if (!string.IsNullOrEmpty(shaderName))
-                {
-                    shaderNames.Add(shaderName);
-                }
+                if (!string.IsNullOrEmpty(shaderName) && !shaderGuids.ContainsKey(shaderName))
+                    shaderGuids.Add(shaderName, guid);
             }
-
-            Debug.Log($"Found {shaderNames.Count} existing shaders in project");
-            return shaderNames;
+            Debug.Log($"Found {shaderGuids.Count} existing shaders in project");
+            return shaderGuids;
         }
 
         public static string ExtractShaderName(string shaderFilePath)
         {
             if (!File.Exists(shaderFilePath))
                 return null;
-
             try
             {
-                string content = File.ReadAllText(shaderFilePath);
-
-                var match = ShaderNameRegex.Match(content);
-                if (match.Success)
-                {
-                    return match.Groups[1].Value;
-                }
+                var match = ShaderNameRegex.Match(File.ReadAllText(shaderFilePath));
+                return match.Success ? match.Groups[1].Value : null;
             }
-            catch (System.Exception ex)
+            catch (Exception ex)
             {
                 Debug.LogWarning($"Failed to extract shader name from {shaderFilePath}: {ex.Message}");
+                return null;
             }
-
-            return null;
         }
 
-        public static bool IsShaderFile(string filePath)
-        {
-            return !string.IsNullOrEmpty(filePath) && filePath.EndsWith(".shader", System.StringComparison.OrdinalIgnoreCase);
-        }
+        public static bool IsShaderFile(string filePath) =>
+            !string.IsNullOrEmpty(filePath) && filePath.EndsWith(".shader", StringComparison.OrdinalIgnoreCase);
     }
 }

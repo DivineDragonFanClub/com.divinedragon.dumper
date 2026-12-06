@@ -6,11 +6,6 @@ using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
 
-// Type aliases for clarity
-using TypeName = System.String;
-using FilePath = System.String;
-using Guid = System.String;
-
 namespace DivineDragon
 {
     public static class ScriptUtils
@@ -19,270 +14,109 @@ namespace DivineDragon
         private static readonly Regex ClassRegex = new Regex(@"^\s*public\s+(?:partial\s+)?(?:abstract\s+)?(?:sealed\s+)?class\s+([^\s:<{]+)", RegexOptions.Multiline);
         private static readonly Regex StubCommentRegex = new Regex(@"Dummy class\.", RegexOptions.IgnoreCase);
 
-        public class TypeInfo
-        {
-            public string Namespace { get; set; }
-            public string ClassName { get; set; }
-            public string FullName => string.IsNullOrEmpty(Namespace) ? ClassName : $"{Namespace}.{ClassName}";
-
-            public override bool Equals(object obj)
-            {
-                if (obj is TypeInfo other)
-                {
-                    return FullName == other.FullName;
-                }
-                return false;
-            }
-
-            public override int GetHashCode()
-            {
-                return FullName?.GetHashCode() ?? 0;
-            }
-        }
-
-        private static readonly Dictionary<string, (DateTime mtime, long length, TypeInfo info)> _typeInfoCache
-            = new Dictionary<string, (DateTime, long, TypeInfo)>(StringComparer.Ordinal);
-        private static readonly object _typeInfoCacheLock = new object();
-
-        public static TypeInfo ExtractTypeInfo(string scriptPath)
-        {
-            if (!File.Exists(scriptPath))
-                return null;
-
-            DateTime mtime;
-            long length;
-            try
-            {
-                var fi = new FileInfo(scriptPath);
-                mtime = fi.LastWriteTimeUtc;
-                length = fi.Length;
-            }
-            catch
-            {
-                return ReadTypeInfo(scriptPath);
-            }
-
-            lock (_typeInfoCacheLock)
-            {
-                if (_typeInfoCache.TryGetValue(scriptPath, out var cached) &&
-                    cached.mtime == mtime && cached.length == length)
-                {
-                    return cached.info;
-                }
-            }
-
-            var info = ReadTypeInfo(scriptPath);
-
-            lock (_typeInfoCacheLock)
-            {
-                _typeInfoCache[scriptPath] = (mtime, length, info);
-            }
-
-            return info;
-        }
-
-        private static TypeInfo ReadTypeInfo(string scriptPath)
-        {
-            try
-            {
-                string content = File.ReadAllText(scriptPath);
-
-                var namespaceMatch = NamespaceRegex.Match(content);
-                var classMatch = ClassRegex.Match(content);
-
-                if (!classMatch.Success)
-                    return null;
-
-                return new TypeInfo
-                {
-                    Namespace = namespaceMatch.Success ? namespaceMatch.Groups[1].Value.Trim() : "",
-                    ClassName = classMatch.Groups[1].Value.Trim()
-                };
-            }
-            catch (Exception ex)
-            {
-                Debug.LogWarning($"Failed to extract type info from {scriptPath}: {ex.Message}");
-                return null;
-            }
-        }
-
-        public static bool IsStubScript(string scriptPath)
-        {
-            if (!File.Exists(scriptPath))
-                return false;
-
-            try
-            {
-                string content = File.ReadAllText(scriptPath);
-                return StubCommentRegex.IsMatch(content);
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        public static Guid GetGuidFromMetaFile(FilePath metaFilePath)
-        {
-            if (MetaFileParser.TryGetGuid(metaFilePath, out Guid guid))
-            {
-                return guid;
-            }
-            return null;
-        }
+        // Full type name per script path, reused while the file's timestamp and size are unchanged.
+        private static readonly Dictionary<string, (DateTime mtime, long length, string fullName)> s_TypeNameCache
+            = new Dictionary<string, (DateTime, long, string)>(StringComparer.Ordinal);
 
         public class ScriptMapping
         {
-            public Guid StubGuid { get; set; }
-            public Guid RealGuid { get; set; }
-            public TypeName TypeName { get; set; }
-            public FilePath StubPath { get; set; }
-            public FilePath RealPath { get; set; }
+            public string StubGuid { get; set; }
+            public string RealGuid { get; set; }
+            public string TypeName { get; set; }
+            public string StubPath { get; set; }
+            public string RealPath { get; set; }
         }
 
         public static List<ScriptMapping> CreateStubToRealGuidMappings(string stubFolderPath)
         {
             var mappings = new List<ScriptMapping>();
-
-            // Cache resolved types so we don't repeatedly walk assemblies
-            var resolvedTypeCache = new Dictionary<TypeName, Type>();
-
-            // Get all stub scripts in the folder
-            var stubScripts = Directory.GetFiles(stubFolderPath, "*.cs", SearchOption.AllDirectories)
-                .Where(IsStubScript)
-                .ToList();
-
-            if (!stubScripts.Any())
+            var stubScripts = Directory.GetFiles(stubFolderPath, "*.cs", SearchOption.AllDirectories).Where(IsStubScript).ToList();
+            if (stubScripts.Count == 0)
                 return mappings;
 
-            // Match stubs to real scripts
+            // Built once per merge rather than per stub.
+            Dictionary<string, MonoScript> projectScripts = null;
+            var unresolved = new List<string>();
             foreach (var stubScript in stubScripts)
             {
-                var stubType = ExtractTypeInfo(stubScript);
-                if (stubType == null)
+                string typeName = ExtractFullTypeName(stubScript);
+                if (typeName == null || !MetaFileParser.TryGetGuid(stubScript + ".meta", out string stubGuid) || string.IsNullOrEmpty(stubGuid))
                     continue;
 
-                var stubGuid = GetGuidFromMetaFile(stubScript + ".meta");
-                if (string.IsNullOrEmpty(stubGuid))
-                    continue;
-
-                if (TryGetRealScriptForType(stubType.FullName, resolvedTypeCache, out var resolvedGuid, out var resolvedAssetPath))
+                projectScripts ??= IndexProjectScripts();
+                string path = projectScripts.TryGetValue(typeName, out MonoScript script) ? AssetDatabase.GetAssetPath(script) : null;
+                string realGuid = string.IsNullOrEmpty(path) ? null : AssetDatabase.AssetPathToGUID(path);
+                if (string.IsNullOrEmpty(realGuid))
                 {
-                    mappings.Add(new ScriptMapping
-                    {
-                        StubGuid = stubGuid,
-                        RealGuid = resolvedGuid,
-                        TypeName = stubType.FullName,
-                        StubPath = stubScript,
-                        RealPath = NormalizeAbsolutePath(resolvedAssetPath)
-                    });
-                    Debug.Log($"Mapped stub {stubType.FullName} ({stubGuid}) to real script ({resolvedGuid}) via reflection lookup");
+                    unresolved.Add(typeName);
                     continue;
                 }
-
-                Debug.LogWarning($"Failed to resolve real script for {stubType.FullName}; skipping GUID remap.");
+                mappings.Add(new ScriptMapping
+                {
+                    StubGuid = stubGuid,
+                    RealGuid = realGuid,
+                    TypeName = typeName,
+                    StubPath = stubScript,
+                    RealPath = NormalizeAbsolutePath(path)
+                });
             }
 
+            Debug.Log($"Mapped {mappings.Count} stub scripts to the project's real scripts.");
+            if (unresolved.Count > 0)
+                Debug.LogWarning($"Failed to resolve real scripts for {unresolved.Count} stub(s); their GUIDs are not remapped:\n{string.Join("\n", unresolved)}");
             return mappings;
         }
 
-        private static bool TryGetRealScriptForType(
-            TypeName fullTypeName,
-            Dictionary<TypeName, Type> resolvedTypeCache,
-            out Guid realGuid,
-            out FilePath realAssetPath)
+        /// <summary>The project's MonoScripts by the full name of the class they define.</summary>
+        private static Dictionary<string, MonoScript> IndexProjectScripts()
         {
-            realGuid = null;
-            realAssetPath = null;
-
-            if (string.IsNullOrEmpty(fullTypeName))
-                return false;
-
-            if (!resolvedTypeCache.TryGetValue(fullTypeName, out var resolvedType) || resolvedType == null)
+            var byTypeName = new Dictionary<string, MonoScript>(StringComparer.Ordinal);
+            foreach (MonoScript script in MonoImporter.GetAllRuntimeMonoScripts())
             {
-                resolvedType = FindUnityObjectType(fullTypeName);
-                resolvedTypeCache[fullTypeName] = resolvedType;
+                Type type = script != null ? script.GetClass() : null;
+                if (type?.FullName != null && typeof(UnityEngine.Object).IsAssignableFrom(type) && !byTypeName.ContainsKey(type.FullName))
+                    byTypeName.Add(type.FullName, script);
             }
-
-            if (resolvedType == null)
-                return false;
-
-            var potentialGuids = AssetDatabase.FindAssets($"t:MonoScript {resolvedType.Name}");
-            foreach (var guid in potentialGuids)
-            {
-                var assetPath = AssetDatabase.GUIDToAssetPath(guid);
-                if (string.IsNullOrEmpty(assetPath))
-                    continue;
-
-                var monoScript = AssetDatabase.LoadAssetAtPath<MonoScript>(assetPath);
-                if (monoScript == null)
-                    continue;
-
-                var scriptClass = monoScript.GetClass();
-                if (scriptClass == null)
-                    continue;
-
-                if (scriptClass == resolvedType)
-                {
-                    realGuid = guid;
-                    realAssetPath = assetPath;
-                    return true;
-                }
-            }
-
-            return false;
+            return byTypeName;
         }
 
-        private static Type FindUnityObjectType(TypeName fullTypeName)
+        private static bool IsStubScript(string scriptPath)
         {
-            if (string.IsNullOrEmpty(fullTypeName))
+            try { return StubCommentRegex.IsMatch(File.ReadAllText(scriptPath)); }
+            catch { return false; }
+        }
+
+        private static string ExtractFullTypeName(string scriptPath)
+        {
+            var info = new FileInfo(scriptPath);
+            if (!info.Exists)
                 return null;
+            if (s_TypeNameCache.TryGetValue(scriptPath, out var cached) && cached.mtime == info.LastWriteTimeUtc && cached.length == info.Length)
+                return cached.fullName;
 
-            foreach (var type in TypeCache.GetTypesDerivedFrom<UnityEngine.Object>())
-            {
-                if (type != null && type.FullName == fullTypeName)
-                    return type;
-            }
-
-            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                try
-                {
-                    var candidate = assembly.GetType(fullTypeName);
-                    if (candidate != null && typeof(UnityEngine.Object).IsAssignableFrom(candidate))
-                    {
-                        return candidate;
-                    }
-                }
-                catch
-                {
-                    // ignore assemblies we can't inspect
-                }
-            }
-
-            return null;
-        }
-
-        private static FilePath NormalizeAbsolutePath(FilePath path)
-        {
-            if (string.IsNullOrEmpty(path))
-                return path;
-
-            if (Path.IsPathRooted(path))
-            {
-                return Path.GetFullPath(path).Replace('\\', '/');
-            }
-
+            string fullName = null;
             try
             {
-                var projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
-                var combined = Path.Combine(projectRoot, path);
-                return Path.GetFullPath(combined).Replace('\\', '/');
+                string content = File.ReadAllText(scriptPath);
+                Match classMatch = ClassRegex.Match(content);
+                if (classMatch.Success)
+                {
+                    Match namespaceMatch = NamespaceRegex.Match(content);
+                    fullName = (namespaceMatch.Success ? namespaceMatch.Groups[1].Value + "." : "") + classMatch.Groups[1].Value;
+                }
             }
-            catch
+            catch (Exception ex)
             {
-                return path.Replace('\\', '/');
+                Debug.LogWarning($"Failed to extract type info from {scriptPath}: {ex.Message}");
             }
+            s_TypeNameCache[scriptPath] = (info.LastWriteTimeUtc, info.Length, fullName);
+            return fullName;
+        }
+
+        private static string NormalizeAbsolutePath(string path)
+        {
+            try { return Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(Application.dataPath, "..", path)).Replace('\\', '/'); }
+            catch { return path.Replace('\\', '/'); }
         }
     }
 }

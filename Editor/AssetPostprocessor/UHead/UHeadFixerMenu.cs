@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using UnityEditor;
 using UnityEngine;
 
@@ -20,156 +22,78 @@ namespace DivineDragon.Editor
                     "This will process every uHead prefab in the project and refresh their facial animation setup.\n\n" +
                     "Continue?",
                     "Yes", "Cancel"))
-            {
                 return;
-            }
 
             Debug.Log("[UHeadFixer] Starting batch refresh for all uHead prefabs...");
-
-            string[] guids = AssetDatabase.FindAssets("t:Prefab");
-            List<string> uHeadPrefabs = new List<string>();
-
-            foreach (string guid in guids)
-            {
-                string path = AssetDatabase.GUIDToAssetPath(guid);
-
-                if (path.Contains("uHead/c") && path.Contains("/Prefabs/") && path.EndsWith(".prefab"))
-                {
-                    uHeadPrefabs.Add(path);
-                }
-            }
-
+            List<string> uHeadPrefabs = AssetDatabase.FindAssets("t:Prefab")
+                .Select(guid => AssetDatabase.GUIDToAssetPath(guid))
+                .Where(UHeadFixer.IsUHeadPrefab)
+                .ToList();
             if (uHeadPrefabs.Count == 0)
             {
-                EditorUtility.DisplayDialog(
-                    "No uHead Prefabs Found",
-                    "No uHead prefabs were found in the project.",
-                    "OK");
+                EditorUtility.DisplayDialog("No uHead Prefabs Found", "No uHead prefabs were found in the project.", "OK");
                 return;
             }
 
             Debug.Log($"[UHeadFixer] Found {uHeadPrefabs.Count} uHead prefabs to process");
-
-            int successCount = 0;
-            int failCount = 0;
-
-            for (int i = 0; i < uHeadPrefabs.Count; i++)
-            {
-                string prefabPath = uHeadPrefabs[i];
-
-                if (EditorUtility.DisplayCancelableProgressBar(
-                        "Processing uHead Prefabs",
-                        $"Processing: {Path.GetFileName(prefabPath)} ({i + 1}/{uHeadPrefabs.Count})",
-                        (float)(i + 1) / uHeadPrefabs.Count))
-                {
-                    EditorUtility.ClearProgressBar();
-                    Debug.Log("[UHeadFixer] Batch refresh cancelled by user");
-                    break;
-                }
-
-                try
-                {
-                    UHeadFixer.ProcessUHeadPrefab(prefabPath);
-                    successCount++;
-                }
-                catch (System.Exception e)
-                {
-                    Debug.LogError($"[UHeadFixer] Failed to process {prefabPath}: {e.Message}");
-                    failCount++;
-                }
-            }
-
-            EditorUtility.ClearProgressBar();
-
-            string message = $"Processing complete!\n\n" +
-                             $"Successful: {successCount}\n" +
-                             $"Failed: {failCount}\n" +
-                             $"Total: {uHeadPrefabs.Count}";
-
-            EditorUtility.DisplayDialog("Batch Fix Complete", message, "OK");
-
-            Debug.Log($"[UHeadFixer] Batch refresh complete. Success: {successCount}, Failed: {failCount}");
+            Process(uHeadPrefabs, "Batch Fix Complete", true);
         }
 
         [MenuItem("Divine Dragon/Dumper/Utilities/uHead/Fix Selected Prefabs", false, 1602)]
         public static void FixSelectedUHeadPrefabs()
         {
-            GameObject[] selectedObjects = Selection.gameObjects;
-
-            if (selectedObjects.Length == 0)
+            if (Selection.gameObjects.Length == 0)
             {
-                EditorUtility.DisplayDialog(
-                    "No Selection",
-                    "Please select one or more uHead prefabs in the Project window.",
-                    "OK");
+                EditorUtility.DisplayDialog("No Selection", "Please select one or more uHead prefabs in the Project window.", "OK");
                 return;
             }
-
-            List<string> prefabPaths = new List<string>();
-
-            foreach (GameObject obj in selectedObjects)
-            {
-                string path = AssetDatabase.GetAssetPath(obj);
-
-                if (!string.IsNullOrEmpty(path) && path.EndsWith(".prefab") &&
-                    path.Contains("uHead/c") && path.Contains("/Prefabs/"))
-                {
-                    prefabPaths.Add(path);
-                }
-            }
-
+            List<string> prefabPaths = SelectedPrefabPaths().ToList();
             if (prefabPaths.Count == 0)
             {
-                EditorUtility.DisplayDialog(
-                    "No uHead Prefabs Selected",
-                    "Please select uHead prefab files (not instances in the scene).",
-                    "OK");
+                EditorUtility.DisplayDialog("No uHead Prefabs Selected", "Please select uHead prefab files (not instances in the scene).", "OK");
                 return;
             }
 
             Debug.Log($"[UHeadFixer] Processing {prefabPaths.Count} selected prefab(s)...");
+            Process(prefabPaths, "Selected Fix Complete", false);
+        }
 
+        [MenuItem("Divine Dragon/Dumper/Utilities/uHead/Fix Selected Prefabs", true)]
+        private static bool ValidateFixSelected() => SelectedPrefabPaths().Any();
+
+        private static IEnumerable<string> SelectedPrefabPaths() =>
+            Selection.gameObjects.Select(obj => AssetDatabase.GetAssetPath(obj)).Where(UHeadFixer.IsUHeadPrefab);
+
+        private static void Process(List<string> prefabPaths, string doneTitle, bool batch)
+        {
             int successCount = 0;
             int failCount = 0;
-
-            foreach (string prefabPath in prefabPaths)
+            for (int i = 0; i < prefabPaths.Count; i++)
             {
+                string prefabPath = prefabPaths[i];
+                if (batch && EditorUtility.DisplayCancelableProgressBar("Processing uHead Prefabs",
+                        $"Processing: {Path.GetFileName(prefabPath)} ({i + 1}/{prefabPaths.Count})", (float)(i + 1) / prefabPaths.Count))
+                {
+                    Debug.Log("[UHeadFixer] Batch refresh cancelled by user");
+                    break;
+                }
                 try
                 {
                     UHeadFixer.ProcessUHeadPrefab(prefabPath);
                     successCount++;
                 }
-                catch (System.Exception e)
+                catch (Exception e)
                 {
                     Debug.LogError($"[UHeadFixer] Failed to process {prefabPath}: {e.Message}");
                     failCount++;
                 }
             }
+            if (batch)
+                EditorUtility.ClearProgressBar();
 
-            string message = $"Processing complete!\n\n" +
-                             $"Successful: {successCount}\n" +
-                             $"Failed: {failCount}\n" +
-                             $"Total: {prefabPaths.Count}";
-
-            EditorUtility.DisplayDialog("Selected Fix Complete", message, "OK");
-        }
-
-        [MenuItem("Divine Dragon/Dumper/Utilities/uHead/Fix Selected Prefabs", true)]
-        private static bool ValidateFixSelected()
-        {
-            GameObject[] selectedObjects = Selection.gameObjects;
-
-            foreach (GameObject obj in selectedObjects)
-            {
-                string path = AssetDatabase.GetAssetPath(obj);
-                if (!string.IsNullOrEmpty(path) && path.EndsWith(".prefab") &&
-                    path.Contains("uHead/c") && path.Contains("/Prefabs/"))
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            EditorUtility.DisplayDialog(doneTitle, $"Processing complete!\n\nSuccessful: {successCount}\nFailed: {failCount}\nTotal: {prefabPaths.Count}", "OK");
+            if (batch)
+                Debug.Log($"[UHeadFixer] Batch refresh complete. Success: {successCount}, Failed: {failCount}");
         }
     }
 }

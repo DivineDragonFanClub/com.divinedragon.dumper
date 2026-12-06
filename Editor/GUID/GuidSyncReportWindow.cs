@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using UnityEditor;
 using UnityEngine;
@@ -10,56 +11,38 @@ using DivineDragon.GUI.Settings;
 
 namespace DivineDragon
 {
-    /// This hasn't been extensively tested, but it helps visualize the results of a GUID sync operation
-    /// Actual verification should be done by manually inspecting the assets, perhaps with the help of git diff or similar tool
-    /// and ultimately, by importing from various separate AssetRipper rips and ensuring everything works as expected
+    /// Visualizes the results of a GUID sync operation; verify by inspecting the assets themselves.
     public class GuidSyncReportWindow : EditorWindow
     {
-        [SerializeField]
-        private GuidSyncReport _report;
-        [SerializeField]
-        private string _reportPath;
-        [SerializeField]
-        private string _reportDirectory;
+        private static readonly Color OldColor = new Color(0.3f, 0.15f, 0.15f, 0.2f);
+        private static readonly Color NewColor = new Color(0.15f, 0.3f, 0.15f, 0.2f);
+        private static readonly Color HoverColor = new Color(0.6f, 0.8f, 1f);
+        private static readonly Color Gray = new Color(0.7f, 0.7f, 0.7f);
+        private static readonly Color FixedColor = new Color(0.6f, 1f, 0.6f);
+        private static readonly Color FixedTextColor = new Color(0.7f, 0.95f, 0.7f);
+        private static readonly Dictionary<string, string> _findAssetsByNameCache = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        [SerializeField] private GuidSyncReport _report;
+        [SerializeField] private string _reportPath;
+        [SerializeField] private string _reportDirectory;
         private ScrollView _scrollView;
 
-        private const string ReportFileName = "GuidSyncReport.json";
+        private static string ProjectRoot => Path.GetDirectoryName(Application.dataPath);
 
         [MenuItem("Divine Dragon/Dumper/Open GUID Sync Report... (Dev Only)", priority = 2000)]
         public static void OpenReportFromFile()
         {
-            string initialDirectory = GetDefaultReportDirectory();
-            var path = EditorUtility.OpenFilePanel("Select GUID Sync Report", initialDirectory, "json");
+            var path = EditorUtility.OpenFilePanel("Select GUID Sync Report", GetDefaultReportDirectory(), "json");
             if (string.IsNullOrEmpty(path))
-            {
                 return;
-            }
 
             try
             {
-                var json = File.ReadAllText(path);
-                var restored = GuidSyncReport.FromJson(json);
+                var restored = GuidSyncReport.FromJson(File.ReadAllText(path));
                 if (restored == null)
-                {
                     Debug.LogWarning($"Selected file is not a valid GUID sync report: {path}");
-                    return;
-                }
-
-                var window = GetWindow<GuidSyncReportWindow>("GUID Sync Report");
-                window._report = restored;
-                window._reportPath = path;
-                window._reportDirectory = Path.GetDirectoryName(path);
-                window.minSize = new Vector2(600, 500);
-                window.Show();
-
-                if (window.rootVisualElement != null && window.rootVisualElement.childCount > 0)
-                {
-                    window.RefreshUI();
-                }
                 else
-                {
-                    window.CreateGUI();
-                }
+                    ShowReport(restored, path, Path.GetDirectoryName(path));
             }
             catch (Exception ex)
             {
@@ -68,182 +51,138 @@ namespace DivineDragon
         }
 
         [MenuItem("Divine Dragon/Dumper/Open GUID Sync Report... (Dev Only)", true)]
-        private static bool ValidateOpenReportFromFile()
-        {
-            return DivineRipperSettingsProvider.IsSyncDevModeEnabled;
-        }
+        private static bool ValidateOpenReportFromFile() => DivineRipperSettingsProvider.IsSyncDevModeEnabled;
 
         public static void HandleReport(GuidSyncReport report, string exportDirectory, bool syncDevModeEnabled)
         {
             if (report == null)
-            {
                 Debug.LogWarning("HandleReport called with null report");
-                return;
-            }
+            else if (syncDevModeEnabled)
+                ShowReport(report, null, exportDirectory);
+        }
 
-            if (!syncDevModeEnabled)
-            {
-                return;
-            }
-
+        // A null path means "persist the report next to the export and use that file".
+        private static void ShowReport(GuidSyncReport report, string path, string directory)
+        {
             var window = GetWindow<GuidSyncReportWindow>("GUID Sync Report");
             window._report = report;
-            window._reportDirectory = exportDirectory;
-            window._reportPath = window.PersistReportToDisk(report);
-
+            window._reportDirectory = directory;
+            window._reportPath = path ?? window.PersistReportToDisk(report);
             window.minSize = new Vector2(600, 500);
             window.Show();
-
-            if (window.rootVisualElement != null && window.rootVisualElement.childCount > 0)
-            {
-                window.RefreshUI();
-            }
+            window.RefreshUI();
         }
 
+        // The report itself isn't Unity-serializable, so reload it from disk after a domain reload.
         private void OnEnable()
         {
-            if (_report == null && !string.IsNullOrEmpty(_reportPath) && File.Exists(_reportPath))
+            if (_report != null || string.IsNullOrEmpty(_reportPath) || !File.Exists(_reportPath))
+                return;
+
+            try
             {
-                try
-                {
-                    var json = File.ReadAllText(_reportPath);
-                    var restored = GuidSyncReport.FromJson(json);
-                    if (restored != null)
-                    {
-                        _report = restored;
-                        _reportDirectory = Path.GetDirectoryName(_reportPath);
-                        _reportPath = PersistReportToDisk(_report);
-                        if (rootVisualElement != null && rootVisualElement.childCount > 0)
-                        {
-                            RefreshUI();
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Debug.LogWarning($"Failed to reload GUID sync report: {ex.Message}");
-                }
+                var restored = GuidSyncReport.FromJson(File.ReadAllText(_reportPath));
+                if (restored == null)
+                    return;
+
+                _report = restored;
+                _reportDirectory = Path.GetDirectoryName(_reportPath);
+                _reportPath = PersistReportToDisk(_report);
+                if (rootVisualElement.childCount > 0)
+                    RefreshUI();
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"Failed to reload GUID sync report: {ex.Message}");
             }
         }
 
-        private void CreateGUI()
-        {
-            RefreshUI();
-        }
+        private void CreateGUI() => RefreshUI();
 
         private void RefreshUI()
         {
             var root = rootVisualElement;
             root.Clear();
-
-            root.style.paddingTop = 10;
-            root.style.paddingBottom = 10;
-            root.style.paddingLeft = 10;
-            root.style.paddingRight = 10;
-
-            var title = new Label("GUID Synchronization Report");
-            title.style.fontSize = 18;
-            title.style.unityFontStyleAndWeight = FontStyle.Bold;
-            title.style.marginBottom = 10;
-            root.Add(title);
+            root.style.paddingTop = root.style.paddingBottom = root.style.paddingLeft = root.style.paddingRight = 10;
+            root.Add(Styled(MakeLabel("GUID Synchronization Report", 18, true), s => s.marginBottom = 10));
 
             if (_report == null)
             {
-                var errorLabel = new Label("No report data available.");
-                errorLabel.style.fontSize = 14;
-                errorLabel.style.opacity = 0.6f;
-                root.Add(errorLabel);
-
-                var buttonContainer = new VisualElement();
-                buttonContainer.style.flexDirection = FlexDirection.Row;
-                buttonContainer.style.justifyContent = Justify.FlexEnd;
-                buttonContainer.style.marginTop = 10;
-
-                var closeButton = new Button(() => Close())
-                {
-                    text = "Close"
-                };
-                closeButton.style.width = 100;
-                buttonContainer.Add(closeButton);
-
-                root.Add(buttonContainer);
+                root.Add(Styled(MakeLabel("No report data available.", 14), s => s.opacity = 0.6f));
+                AddCloseButton(root);
                 return;
             }
 
-            var summaryContainer = new VisualElement();
-            summaryContainer.style.backgroundColor = new Color(0.2f, 0.2f, 0.2f, 0.3f);
-            summaryContainer.style.paddingTop = 14;
-            summaryContainer.style.paddingBottom = 14;
-            summaryContainer.style.paddingLeft = 18;
-            summaryContainer.style.paddingRight = 18;
-            summaryContainer.style.marginBottom = 22;
-            summaryContainer.style.borderTopLeftRadius = 6;
-            summaryContainer.style.borderTopRightRadius = 6;
-            summaryContainer.style.borderBottomLeftRadius = 6;
-            summaryContainer.style.borderBottomRightRadius = 6;
-            summaryContainer.style.flexDirection = FlexDirection.Column;
-            summaryContainer.style.alignItems = Align.FlexStart;
-            summaryContainer.style.flexShrink = 0;
-
-            var summaryLabel = new Label("Summary");
-            summaryLabel.style.fontSize = 14;
-            summaryLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
-            summaryLabel.style.marginBottom = 5;
-            summaryContainer.Add(summaryLabel);
-
-            var summaryText = new Label(_report.SummaryText ?? "No summary available");
-            summaryText.style.whiteSpace = WhiteSpace.Normal;
-            summaryText.style.marginTop = 6;
-            summaryText.style.marginBottom = 8;
-            summaryContainer.Add(summaryText);
-
-            root.Add(summaryContainer);
-
-            var exportButtons = CreateExportButtons();
-            root.Add(exportButtons);
-
-            var timingSection = CreateTimingSection();
-            if (timingSection != null)
+            var summary = Styled(new VisualElement(), s =>
             {
-                root.Add(timingSection);
-            }
+                Box(s, new Color(0.2f, 0.2f, 0.2f, 0.3f), 14, 18, 6);
+                s.marginBottom = 22;
+                s.alignItems = Align.FlexStart;
+                s.flexShrink = 0;
+            });
+            summary.Add(Styled(MakeLabel("Summary", 14, true), s => s.marginBottom = 5));
+            summary.Add(Styled(new Label(_report.SummaryText ?? "No summary available"), s =>
+            {
+                s.whiteSpace = WhiteSpace.Normal;
+                s.marginTop = 6;
+                s.marginBottom = 8;
+            }));
+            root.Add(summary);
 
-            _scrollView = new ScrollView();
-            _scrollView.style.flexGrow = 1;
+            root.Add(Styled(new Button(RevealJsonReport) { text = "Show JSON Report" }, s =>
+            {
+                s.minWidth = 190;
+                s.height = 26;
+                s.alignSelf = Align.FlexStart;
+                s.paddingLeft = s.paddingRight = 10;
+                s.marginLeft = 2;
+                s.marginTop = 6;
+                s.marginBottom = 18;
+            }));
+
+            AddTimingSection(root);
+
+            _scrollView = Styled(new ScrollView(), s => s.flexGrow = 1);
             root.Add(_scrollView);
-
             PopulateReport();
 
-            var buttonContainer2 = new VisualElement();
-            buttonContainer2.style.flexDirection = FlexDirection.Row;
-            buttonContainer2.style.justifyContent = Justify.FlexEnd;
-            buttonContainer2.style.marginTop = 10;
+            AddCloseButton(root);
+        }
 
-            var closeButton2 = new Button(() => Close())
+        private void AddCloseButton(VisualElement root)
+        {
+            var row = Styled(new VisualElement(), s =>
             {
-                text = "Close"
-            };
-            closeButton2.style.width = 100;
-            buttonContainer2.Add(closeButton2);
+                s.flexDirection = FlexDirection.Row;
+                s.justifyContent = Justify.FlexEnd;
+                s.marginTop = 10;
+            });
+            row.Add(Styled(new Button(Close) { text = "Close" }, s => s.width = 100));
+            root.Add(row);
+        }
 
-            root.Add(buttonContainer2);
+        private void RevealJsonReport()
+        {
+            var path = _reportPath;
+            if (path == null)
+            {
+                var directory = ResolveReportDirectory();
+                path = Path.Combine(directory, DetermineReportFileName(directory));
+            }
+
+            if (File.Exists(path))
+                EditorUtility.RevealInFinder(path);
+            else
+                Debug.LogWarning("No persisted GUID sync report found to reveal.");
         }
 
         private string PersistReportToDisk(GuidSyncReport report)
         {
-            if (report == null)
-            {
-                return null;
-            }
-
-            string directory;
-            string fileName;
             string path;
             try
             {
-                directory = ResolveReportDirectory();
-                fileName = DetermineReportFileName(directory);
-                path = Path.Combine(directory, fileName);
+                var directory = ResolveReportDirectory();
+                path = Path.Combine(directory, DetermineReportFileName(directory));
                 Directory.CreateDirectory(directory);
             }
             catch (Exception ex)
@@ -263,40 +202,23 @@ namespace DivineDragon
                     Debug.LogWarning($"Failed to persist GUID sync report: {ex.Message}");
                 }
             });
-
             return path;
         }
 
-        private string ResolveReportPath()
-        {
-            var directory = ResolveReportDirectory();
-            var fileName = DetermineReportFileName(directory);
-            return Path.Combine(directory, fileName);
-        }
+        private static string ExistingDirectory(string path) => !string.IsNullOrEmpty(path) && Directory.Exists(path) ? path : null;
 
         private string ResolveReportDirectory()
         {
             try
             {
-                if (!string.IsNullOrEmpty(_reportDirectory) && Directory.Exists(_reportDirectory))
-                {
-                    return _reportDirectory;
-                }
+                var existing = ExistingDirectory(_reportDirectory) ?? ExistingDirectory(DivineRipperWindow.GetLastExportPath());
+                if (existing != null)
+                    return existing;
 
-                var lastExport = DivineRipperWindow.GetLastExportPath();
-                if (!string.IsNullOrEmpty(lastExport) && Directory.Exists(lastExport))
+                if (DivineRipperSettingsProvider.IsSyncDevModeEnabled)
                 {
-                    return lastExport;
-                }
-
-                var projectRoot = Path.GetDirectoryName(Application.dataPath);
-                if (!string.IsNullOrEmpty(projectRoot) && DivineRipperSettingsProvider.IsSyncDevModeEnabled)
-                {
-                    var exports = Path.Combine(projectRoot, "AssetRipperExports");
-                    if (!Directory.Exists(exports))
-                    {
-                        Directory.CreateDirectory(exports);
-                    }
+                    var exports = Path.Combine(ProjectRoot, "AssetRipperExports");
+                    Directory.CreateDirectory(exports);
                     return exports;
                 }
             }
@@ -314,945 +236,320 @@ namespace DivineDragon
         {
             try
             {
-                if (!string.IsNullOrEmpty(directory))
-                {
-                    var dirName = Path.GetFileName(Path.GetFullPath(directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
-                    if (!string.IsNullOrEmpty(dirName))
-                    {
-                        return $"GuidSyncReport_{dirName}.json";
-                    }
-                }
+                var dirName = Path.GetFileName(Path.GetFullPath(directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
+                if (!string.IsNullOrEmpty(dirName))
+                    return $"GuidSyncReport_{dirName}.json";
             }
             catch
             {
-                // fall back to default name
+                // fall back to the default name
             }
-
-            return ReportFileName;
+            return "GuidSyncReport.json";
         }
 
-        private static string GetDefaultReportDirectory()
-        {
-            var lastExport = DivineRipperWindow.GetLastExportPath();
-            if (!string.IsNullOrEmpty(lastExport) && Directory.Exists(lastExport))
-            {
-                return lastExport;
-            }
-
-            var projectRoot = Path.GetDirectoryName(Application.dataPath);
-            if (!string.IsNullOrEmpty(projectRoot))
-            {
-                var exports = Path.Combine(projectRoot, "AssetRipperExports");
-                if (Directory.Exists(exports))
-                {
-                    return exports;
-                }
-            }
-
-            return Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        }
+        private static string GetDefaultReportDirectory() =>
+            ExistingDirectory(DivineRipperWindow.GetLastExportPath())
+            ?? ExistingDirectory(Path.Combine(ProjectRoot, "AssetRipperExports"))
+            ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
 
         private void PopulateReport()
         {
-            if (_scrollView == null || _report == null)
+            var r = _report;
+
+            if (r.NewFilesImported.Count > 0)
+                CreateNewFilesSection();
+
+            if (r.Mappings.Count > 0 || r.FileIdRemappings.Count > 0)
+                CreateRemappedFilesSection();
+
+            if (r.ScriptGuidRemappings.Count > 0)
+                CreateScriptRemappingsSection();
+
+            if (r.SkippedFiles.Count > 0)
             {
-                Debug.LogWarning($"PopulateReport: scrollView={_scrollView != null}, report={_report != null}");
-                return;
+                var list = AddListSection($"Files Skipped ({r.SkippedFiles.Count})", new Color(0.3f, 0.3f, 0.2f, 0.1f));
+                foreach (var file in r.SkippedFiles)
+                    list.Add(Styled(Link($"- {file}", file, new Color(1f, 1f, 0.5f)), s => { s.marginLeft = 5; s.marginBottom = 3; }));
             }
 
-            _scrollView.Clear();
-
-            var fileIdLookup = BuildFileIdLookup();
-
-            if (_report.NewFilesImported != null && _report.NewFilesImported.Count > 0)
+            if (r.DuplicateShaders.Count > 0)
             {
-                var newFilesSection = CreateNewFilesSection(fileIdLookup);
-                _scrollView.Add(newFilesSection);
+                var list = AddListSection($"Duplicate Shaders Skipped ({r.DuplicateShaders.Count})",
+                    new Color(0.3f, 0.25f, 0.1f, 0.15f), new Color(1f, 0.8f, 0.4f));
+                foreach (var file in r.DuplicateShaders.OrderBy(f => f))
+                    list.Add(Styled(Link(file, file), s => s.marginBottom = 2));
             }
 
-            if ((_report.Mappings != null && _report.Mappings.Count > 0) ||
-                (_report.FileIdRemappings != null && _report.FileIdRemappings.Count > 0))
+            if (r.DuplicateAssemblies.Count > 0)
             {
-                var remappedFilesSection = CreateRemappedFilesSection(CloneLookup(fileIdLookup));
-                _scrollView.Add(remappedFilesSection);
+                var list = AddListSection($"Duplicate Assemblies Skipped ({r.DuplicateAssemblies.Count})",
+                    new Color(0.35f, 0.2f, 0.1f, 0.15f), new Color(1f, 0.6f, 0.3f));
+                foreach (var info in r.DuplicateAssemblies.OrderBy(a => a.AssemblyName))
+                {
+                    var entry = Styled(new VisualElement(), s => s.marginBottom = 5);
+                    entry.Add(Styled(MakeLabel($"Assembly: {info.AssemblyName}", bold: true), s => s.marginBottom = 2));
+                    entry.Add(Styled(new Label($"  Folder: {info.FolderPath}"), s => { s.opacity = 0.8f; s.marginLeft = 10; }));
+                    list.Add(entry);
+                }
             }
 
-            if (_report.ScriptGuidRemappings != null && _report.ScriptGuidRemappings.Count > 0)
-            {
-                var scriptRemapSection = CreateScriptRemappingsSection();
-                _scrollView.Add(scriptRemapSection);
-            }
-
-            if (_report.SkippedFiles != null && _report.SkippedFiles.Count > 0)
-            {
-                var skippedFilesSection = CreateSkippedFilesSection();
-                _scrollView.Add(skippedFilesSection);
-            }
-
-            if (_report.DuplicateShaders != null && _report.DuplicateShaders.Count > 0)
-            {
-                var duplicateShadersSection = CreateDuplicateShadersSection();
-                _scrollView.Add(duplicateShadersSection);
-            }
-
-            if (_report.DuplicateAssemblies != null && _report.DuplicateAssemblies.Count > 0)
-            {
-                var duplicateAssembliesSection = CreateDuplicateAssembliesSection();
-                _scrollView.Add(duplicateAssembliesSection);
-            }
-
-            if (_report.OrphanReferences != null && _report.OrphanReferences.Count > 0)
-            {
-                var orphanSection = CreateOrphanReferencesSection();
-                _scrollView.Add(orphanSection);
-            }
+            if (r.OrphanReferences.Count > 0)
+                CreateOrphanReferencesSection();
         }
 
-        private VisualElement CreateSection(string title, List<string> items)
+        private VisualElement AddSection()
         {
-            var section = new VisualElement();
-            section.style.marginBottom = 10;
-
-            var titleLabel = new Label(title);
-            titleLabel.style.fontSize = 14;
-            titleLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
-            titleLabel.style.marginBottom = 5;
-            section.Add(titleLabel);
-
-            foreach (var item in items)
-            {
-                var guidPattern = @"\b([a-f0-9]{32})\b";
-                var match = System.Text.RegularExpressions.Regex.Match(item, guidPattern);
-
-                if (match.Success)
-                {
-                    var itemContainer = new VisualElement();
-                    itemContainer.style.flexDirection = FlexDirection.Row;
-                    itemContainer.style.alignItems = Align.Center;
-                    itemContainer.style.marginLeft = 10;
-
-                    var bulletLabel = new Label("  - ");
-                    itemContainer.Add(bulletLabel);
-
-                    var parts = item.Split(new[] { match.Value }, System.StringSplitOptions.None);
-
-                    if (!string.IsNullOrEmpty(parts[0]))
-                    {
-                        var beforeLabel = new Label(parts[0]);
-                        beforeLabel.style.fontSize = 12;
-                        itemContainer.Add(beforeLabel);
-                    }
-
-                    var guidButton = CreateGuidButton(match.Value);
-                    itemContainer.Add(guidButton);
-
-                    if (parts.Length > 1 && !string.IsNullOrEmpty(parts[1]))
-                    {
-                        var afterLabel = new Label(parts[1]);
-                        afterLabel.style.fontSize = 12;
-                        itemContainer.Add(afterLabel);
-                    }
-
-                    section.Add(itemContainer);
-                }
-                else
-                {
-                    var itemLabel = new Label($"  - {item}");
-                    itemLabel.style.marginLeft = 10;
-                    section.Add(itemLabel);
-                }
-            }
-
+            var section = Styled(new VisualElement(), s => { s.marginTop = 10; s.marginBottom = 20; });
+            _scrollView.Add(section);
             return section;
         }
 
-        private Dictionary<string, List<FileIdRemapping>> BuildFileIdLookup()
+        private ScrollView AddListSection(string title, Color boxColor, Color? titleColor = null, float maxHeight = 200, string help = null)
         {
-            var lookup = new Dictionary<string, List<FileIdRemapping>>();
-            if (_report.FileIdRemappings != null)
+            var section = AddSection();
+            section.Add(Styled(MakeLabel(title, 14, true, titleColor), s => s.marginBottom = help == null ? 8 : 4));
+            if (help != null)
             {
-                foreach (var remap in _report.FileIdRemappings)
+                section.Add(Styled(MakeLabel(help, 11, color: new Color(0.85f, 0.85f, 0.85f)), s =>
                 {
-                    var key = NormalizePath(remap.FilePath);
-                    if (!lookup.TryGetValue(key, out var list))
-                    {
-                        list = new List<FileIdRemapping>();
-                        lookup[key] = list;
-                    }
-                    list.Add(remap);
-                }
+                    s.marginBottom = 8;
+                    s.whiteSpace = WhiteSpace.Normal;
+                }));
             }
-            return lookup;
-        }
 
-        private Dictionary<string, List<FileIdRemapping>> CloneLookup(Dictionary<string, List<FileIdRemapping>> source)
-        {
-            var clone = new Dictionary<string, List<FileIdRemapping>>();
-            foreach (var kvp in source)
+            var list = Styled(new ScrollView(ScrollViewMode.Vertical), s =>
             {
-                clone[kvp.Key] = new List<FileIdRemapping>(kvp.Value);
-            }
-            return clone;
+                s.maxHeight = maxHeight;
+                Box(s, boxColor, 10, 10, 5);
+            });
+            section.Add(list);
+            return list;
         }
 
-        private VisualElement CreateRemappedFilesSection(Dictionary<string, List<FileIdRemapping>> fileIdLookup)
+        private Dictionary<string, List<FileIdRemapping>> BuildFileIdLookup() =>
+            _report.FileIdRemappings.GroupBy(r => NormalizePath(r.FilePath)).ToDictionary(g => g.Key, g => g.ToList());
+
+        private static void AddFileIdRows(VisualElement parent, Dictionary<string, List<FileIdRemapping>> lookup, string key)
         {
-            var section = new VisualElement();
-            section.style.marginBottom = 20;
-            section.style.marginTop = 10;
+            if (key == null || !lookup.TryGetValue(key, out var remaps))
+                return;
+            foreach (var remap in remaps)
+                parent.Add(ChangeRow("FileID:", remap.OldFileId.ToString(), remap.NewFileId.ToString()));
+        }
 
-            int guidCount = _report.Mappings?.Count ?? 0;
-            int fileIdCount = _report.FileIdRemappings?.Count ?? 0;
+        private void CreateNewFilesSection()
+        {
+            var lookup = BuildFileIdLookup();
+            var list = AddListSection($"New Files Imported ({_report.NewFilesImported.Count})", new Color(0.2f, 0.3f, 0.2f, 0.1f));
 
-            var foldout = new Foldout();
-            foldout.text = $"Remapped IDs (GUID {guidCount}, FileID {fileIdCount})";
-            foldout.value = false; // Start collapsed
+            foreach (var file in _report.NewFilesImported)
+            {
+                var entry = Styled(new VisualElement(), s => s.marginBottom = 8);
+                entry.Add(Styled(Link($"- {file}", file, new Color(0.5f, 1f, 0.5f)), s => s.marginLeft = 5));
+                AddFileIdRows(entry, lookup, file);
+
+                if (_report.FileDependencyUpdates.TryGetValue(file, out var dependencies))
+                {
+                    foreach (var dep in dependencies)
+                    {
+                        var depPath = ConvertToUnityAssetPath(dep.DependencyPath.Replace(".meta", ""));
+                        var column = Styled(new VisualElement(), s => { s.marginLeft = 25; s.marginTop = 2; s.marginBottom = 4; });
+                        var header = Row();
+                        header.Add(Styled(MakeLabel("->", 10, color: Gray), s => s.marginRight = 5));
+                        header.Add(Link(dep.DependencyName, depPath, Gray, 10));
+                        column.Add(header);
+                        column.Add(ChangeRow("GUID:", dep.OldGuid, dep.NewGuid, 15));
+                        AddFileIdRows(column, lookup, NormalizePath(depPath));
+                        entry.Add(column);
+                    }
+                }
+
+                list.Add(entry);
+            }
+        }
+
+        private void CreateRemappedFilesSection()
+        {
+            var lookup = BuildFileIdLookup();
+            var foldout = new Foldout
+            {
+                text = $"Remapped IDs (GUID {_report.Mappings.Count}, FileID {_report.FileIdRemappings.Count})",
+                value = false
+            };
             foldout.style.fontSize = 14;
 
-            var scrollView = new ScrollView(ScrollViewMode.Vertical);
-            scrollView.style.maxHeight = 400;
-            scrollView.style.backgroundColor = new Color(0.15f, 0.15f, 0.15f, 0.05f);
-            scrollView.style.paddingTop = 10;
-            scrollView.style.paddingBottom = 10;
-            scrollView.style.paddingLeft = 10;
-            scrollView.style.paddingRight = 10;
-            scrollView.style.borderTopLeftRadius = 5;
-            scrollView.style.borderTopRightRadius = 5;
-            scrollView.style.borderBottomLeftRadius = 5;
-            scrollView.style.borderBottomRightRadius = 5;
-            scrollView.style.marginTop = 8;
+            var list = Styled(new ScrollView(ScrollViewMode.Vertical), s =>
+            {
+                s.maxHeight = 400;
+                s.marginTop = 8;
+                Box(s, new Color(0.15f, 0.15f, 0.15f, 0.05f), 10, 10, 5);
+            });
 
-            var sortedMappings = (_report.Mappings ?? new List<GuidMapping>()).OrderBy(m => m.AssetName);
-
-            foreach (var mapping in sortedMappings)
+            foreach (var mapping in _report.Mappings.OrderBy(m => m.AssetName))
             {
                 var displayPath = ConvertToUnityAssetPath(mapping.AssetPath.Replace(".meta", ""));
-                var lookupKey = NormalizePath(displayPath);
-
-                var container = BuildRemapContainer(displayPath, mapping);
-
-                if (fileIdLookup.TryGetValue(lookupKey, out var remapsForFile))
-                {
-                    foreach (var remap in remapsForFile)
-                    {
-                        container.Add(BuildFileIdRow(remap));
-                    }
-
-                    fileIdLookup.Remove(lookupKey);
-                }
-
-                scrollView.Add(container);
+                var key = NormalizePath(displayPath);
+                var container = RemapContainer(displayPath);
+                container.Add(ChangeRow("GUID:", mapping.OldGuid, mapping.NewGuid));
+                AddFileIdRows(container, lookup, key);
+                lookup.Remove(key);
+                list.Add(container);
             }
 
-            foreach (var kvp in fileIdLookup.OrderBy(k => k.Key))
+            // FileID remaps for files whose GUID didn't change.
+            foreach (var key in lookup.Keys.OrderBy(k => k).ToList())
             {
-                var container = BuildRemapContainer(kvp.Key);
-
-                foreach (var remap in kvp.Value)
-                {
-                    container.Add(BuildFileIdRow(remap));
-                }
-
-                scrollView.Add(container);
+                var container = RemapContainer(key);
+                AddFileIdRows(container, lookup, key);
+                list.Add(container);
             }
 
-            foldout.Add(scrollView);
-            section.Add(foldout);
-            return section;
+            foldout.Add(list);
+            AddSection().Add(foldout);
         }
 
-        private VisualElement CreateScriptRemappingsSection()
+        private void CreateScriptRemappingsSection()
         {
-            var section = new VisualElement();
-            section.style.marginBottom = 20;
-            section.style.marginTop = 10;
+            var section = AddSection();
+            section.Add(Styled(MakeLabel($"Script Stub Remappings ({_report.ScriptGuidRemappings.Count})", 14, true), s => s.marginBottom = 8));
+            var foldout = new Foldout { text = "Script Remaps", value = false };
 
-            var titleLabel = new Label($"Script Stub Remappings ({_report.ScriptGuidRemappings.Count})");
-            titleLabel.style.fontSize = 14;
-            titleLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
-            titleLabel.style.marginBottom = 8;
-            section.Add(titleLabel);
-
-            var foldout = new Foldout();
-            foldout.text = "Script Remaps";
-            foldout.value = false;
-
-            var grouped = _report.ScriptGuidRemappings
+            var groups = _report.ScriptGuidRemappings
                 .OrderBy(r => r.TargetAssetPath)
                 .ThenBy(r => r.ScriptType)
                 .GroupBy(r => string.IsNullOrEmpty(r.TargetAssetPath) ? "(Unknown Asset)" : r.TargetAssetPath);
 
-            foreach (var group in grouped)
+            foreach (var group in groups)
             {
-                var container = BuildRemapContainer(group.Key);
-
+                var container = RemapContainer(group.Key);
                 foreach (var remap in group)
                 {
-                    var infoBlock = new VisualElement();
-                    infoBlock.style.marginLeft = 15;
-                    infoBlock.style.marginBottom = 8;
-                    infoBlock.style.flexDirection = FlexDirection.Column;
-
-                    var headerRow = new VisualElement();
-                    headerRow.style.flexDirection = FlexDirection.Row;
-                    headerRow.style.alignItems = Align.Center;
-
-                    var arrowLabel = new Label("->");
-                    arrowLabel.style.fontSize = 10;
-                    arrowLabel.style.color = new Color(0.7f, 0.7f, 0.9f);
-                    arrowLabel.style.marginRight = 6;
-                    headerRow.Add(arrowLabel);
-
-                    var scriptLabel = new Label(remap.ScriptType ?? "(Unknown Script)");
-                    scriptLabel.style.fontSize = 11;
-                    scriptLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
-                    headerRow.Add(scriptLabel);
-
-                    infoBlock.Add(headerRow);
+                    var block = Styled(new VisualElement(), s => { s.marginLeft = 15; s.marginBottom = 8; });
+                    var header = Row();
+                    header.Add(Styled(MakeLabel("->", 10, color: new Color(0.7f, 0.7f, 0.9f)), s => s.marginRight = 6));
+                    header.Add(MakeLabel(remap.ScriptType ?? "(Unknown Script)", 11, true));
+                    block.Add(header);
 
                     if (!string.IsNullOrEmpty(remap.RealScriptPath))
                     {
                         var realPath = ConvertToUnityAssetPath(remap.RealScriptPath);
-                        if (!string.IsNullOrEmpty(realPath))
-                        {
-                            var realRow = new VisualElement();
-                            realRow.style.flexDirection = FlexDirection.Row;
-                            realRow.style.alignItems = Align.Center;
-                            realRow.style.marginTop = 2;
-
-                            var realLabel = new Label("Real Script:");
-                            realLabel.style.fontSize = 9;
-                            realLabel.style.marginRight = 6;
-                            realRow.Add(realLabel);
-
-                            var realButton = new Button(() => SelectAssetInProject(realPath))
-                            {
-                                text = realPath
-                            };
-                            realButton.style.fontSize = 9;
-                            realButton.style.unityTextAlign = TextAnchor.MiddleLeft;
-                            realButton.style.backgroundColor = Color.clear;
-                            realButton.style.borderLeftWidth = 0;
-                            realButton.style.borderRightWidth = 0;
-                            realButton.style.borderTopWidth = 0;
-                            realButton.style.borderBottomWidth = 0;
-                            realButton.style.paddingLeft = 2;
-                            realButton.style.paddingRight = 2;
-                            realRow.Add(realButton);
-
-                            infoBlock.Add(realRow);
-                        }
+                        var row = Row(0, 2);
+                        row.Add(FieldLabel("Real Script:"));
+                        row.Add(Styled(Link(realPath, realPath, null, 9), s => s.paddingLeft = s.paddingRight = 2));
+                        block.Add(row);
                     }
 
                     if (!string.IsNullOrEmpty(remap.StubScriptPath))
                     {
-                        var stubRow = new VisualElement();
-                        stubRow.style.flexDirection = FlexDirection.Row;
-                        stubRow.style.alignItems = Align.Center;
-                        stubRow.style.marginTop = 2;
-
-                        var stubLabel = new Label("Stub Source:");
-                        stubLabel.style.fontSize = 9;
-                        stubLabel.style.marginRight = 6;
-                        stubRow.Add(stubLabel);
-
-                        var stubValue = new Label(remap.StubScriptPath.Replace('\\', '/'));
-                        stubValue.style.fontSize = 9;
-                        stubValue.style.opacity = 0.7f;
-                        stubRow.Add(stubValue);
-
-                        infoBlock.Add(stubRow);
+                        var row = Row(0, 2);
+                        row.Add(FieldLabel("Stub Source:"));
+                        row.Add(Styled(MakeLabel(remap.StubScriptPath.Replace('\\', '/'), 9), s => s.opacity = 0.7f));
+                        block.Add(row);
                     }
 
-                    var guidRow = new VisualElement();
-                    guidRow.style.flexDirection = FlexDirection.Row;
-                    guidRow.style.alignItems = Align.Center;
-                    guidRow.style.marginTop = 3;
-
-                    var guidLabel = new Label("GUID:");
-                    guidLabel.style.fontSize = 9;
-                    guidLabel.style.marginRight = 6;
-                    guidRow.Add(guidLabel);
-
-                    var oldGuidButton = CreateGuidButton(remap.StubGuid, null, new Color(0.3f, 0.15f, 0.15f, 0.2f));
-                    oldGuidButton.style.fontSize = 9;
-                    guidRow.Add(oldGuidButton);
-
-                    var guidArrow = new Label(" -> ");
-                    guidArrow.style.fontSize = 9;
-                    guidArrow.style.marginLeft = 6;
-                    guidArrow.style.marginRight = 6;
-                    guidRow.Add(guidArrow);
-
-                    var newGuidButton = CreateGuidButton(remap.RealGuid, null, new Color(0.15f, 0.3f, 0.15f, 0.2f));
-                    newGuidButton.style.fontSize = 9;
-                    guidRow.Add(newGuidButton);
-
-                    infoBlock.Add(guidRow);
-
-                    container.Add(infoBlock);
+                    block.Add(ChangeRow("GUID:", remap.StubGuid, remap.RealGuid, 0));
+                    container.Add(block);
                 }
-
                 foldout.Add(container);
             }
 
             section.Add(foldout);
-            return section;
         }
 
-        private VisualElement BuildRemapContainer(string displayPath, GuidMapping mapping = null)
+        private VisualElement RemapContainer(string displayPath)
         {
-            var container = new VisualElement();
-            container.style.backgroundColor = new Color(0.2f, 0.2f, 0.2f, 0.3f);
-            container.style.paddingTop = 10;
-            container.style.paddingBottom = 10;
-            container.style.paddingLeft = 12;
-            container.style.paddingRight = 12;
-            container.style.marginBottom = 8;
-            container.style.borderTopLeftRadius = 4;
-            container.style.borderTopRightRadius = 4;
-            container.style.borderBottomLeftRadius = 4;
-            container.style.borderBottomRightRadius = 4;
-
+            var container = Styled(new VisualElement(), s =>
+            {
+                Box(s, new Color(0.2f, 0.2f, 0.2f, 0.3f), 10, 12, 4);
+                s.marginBottom = 8;
+            });
             var resolvedPath = ConvertToUnityAssetPath(displayPath);
-
-            var fileButton = new Button(() =>
+            container.Add(Styled(Link(resolvedPath, resolvedPath), s =>
             {
-                SelectAssetInProject(resolvedPath);
-            })
-            {
-                text = resolvedPath
-            };
-            fileButton.style.unityFontStyleAndWeight = FontStyle.Bold;
-            fileButton.style.fontSize = 12;
-            fileButton.style.unityTextAlign = TextAnchor.MiddleLeft;
-            fileButton.style.backgroundColor = Color.clear;
-            fileButton.style.borderLeftWidth = 0;
-            fileButton.style.borderRightWidth = 0;
-            fileButton.style.borderTopWidth = 0;
-            fileButton.style.borderBottomWidth = 0;
-            fileButton.style.marginBottom = 5;
-
-            fileButton.RegisterCallback<MouseEnterEvent>((evt) =>
-            {
-                fileButton.style.color = new Color(0.6f, 0.8f, 1f);
-            });
-            fileButton.RegisterCallback<MouseLeaveEvent>((evt) =>
-            {
-                fileButton.style.color = Color.white;
-            });
-
-            container.Add(fileButton);
-
-            if (mapping != null)
-            {
-                var guidRow = new VisualElement();
-                guidRow.style.flexDirection = FlexDirection.Row;
-                guidRow.style.alignItems = Align.Center;
-                guidRow.style.marginLeft = 10;
-                guidRow.style.marginBottom = 4;
-
-                var guidLabel = new Label("GUID:");
-                guidLabel.style.fontSize = 9;
-                guidLabel.style.marginRight = 6;
-                guidRow.Add(guidLabel);
-
-                var oldGuidButton = CreateGuidButton(mapping.OldGuid, null, new Color(0.3f, 0.15f, 0.15f, 0.2f));
-                oldGuidButton.style.fontSize = 9;
-                guidRow.Add(oldGuidButton);
-
-                var arrowLabel = new Label(" -> ");
-                arrowLabel.style.fontSize = 9;
-                arrowLabel.style.marginLeft = 6;
-                arrowLabel.style.marginRight = 6;
-                guidRow.Add(arrowLabel);
-
-                var newGuidButton = CreateGuidButton(mapping.NewGuid, null, new Color(0.15f, 0.3f, 0.15f, 0.2f));
-                newGuidButton.style.fontSize = 9;
-                guidRow.Add(newGuidButton);
-
-                container.Add(guidRow);
-            }
+                s.unityFontStyleAndWeight = FontStyle.Bold;
+                s.marginBottom = 5;
+            }));
             return container;
         }
 
-        private VisualElement BuildFileIdRow(FileIdRemapping remap)
+        // Red-tinted: project-data errors the sync couldn't fix.
+        private void CreateOrphanReferencesSection()
         {
-            var row = new VisualElement();
-            row.style.flexDirection = FlexDirection.Row;
-            row.style.alignItems = Align.Center;
-            row.style.marginLeft = 10;
-            row.style.marginTop = 4;
-
-            var label = new Label("FileID:");
-            label.style.fontSize = 9;
-            label.style.marginRight = 6;
-            row.Add(label);
-
-            var oldIdButton = CreateCopyButton(remap.OldFileId.ToString(), new Color(0.3f, 0.15f, 0.15f, 0.2f));
-            oldIdButton.style.fontSize = 9;
-            row.Add(oldIdButton);
-
-            var arrowLabel = new Label(" -> ");
-            arrowLabel.style.fontSize = 9;
-            arrowLabel.style.marginLeft = 6;
-            arrowLabel.style.marginRight = 6;
-            row.Add(arrowLabel);
-
-            var newIdButton = CreateCopyButton(remap.NewFileId.ToString(), new Color(0.15f, 0.3f, 0.15f, 0.2f));
-            newIdButton.style.fontSize = 9;
-            row.Add(newIdButton);
-
-            return row;
-        }
-
-        private string NormalizePath(string rawPath)
-        {
-            if (string.IsNullOrEmpty(rawPath))
-            {
-                return rawPath;
-            }
-
-            var withoutMeta = rawPath.Replace(".meta", string.Empty);
-            return withoutMeta.Replace('\\', '/');
-        }
-
-        private VisualElement CreateNewFilesSection(Dictionary<string, List<FileIdRemapping>> fileIdLookup)
-        {
-            var section = new VisualElement();
-            section.style.marginBottom = 20;
-            section.style.marginTop = 10;
-
-            var titleLabel = new Label($"New Files Imported ({_report.NewFilesImported.Count})");
-            titleLabel.style.fontSize = 14;
-            titleLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
-            titleLabel.style.marginBottom = 8;
-            section.Add(titleLabel);
-
-            var fileListContainer = new ScrollView(ScrollViewMode.Vertical);
-            fileListContainer.style.maxHeight = 200;
-            fileListContainer.style.backgroundColor = new Color(0.2f, 0.3f, 0.2f, 0.1f);
-            fileListContainer.style.paddingTop = 10;
-            fileListContainer.style.paddingBottom = 10;
-            fileListContainer.style.paddingLeft = 10;
-            fileListContainer.style.paddingRight = 10;
-            fileListContainer.style.borderTopLeftRadius = 5;
-            fileListContainer.style.borderTopRightRadius = 5;
-            fileListContainer.style.borderBottomLeftRadius = 5;
-            fileListContainer.style.borderBottomRightRadius = 5;
-
-            foreach (var file in _report.NewFilesImported)
-            {
-                string projectPath = file;
-
-                var fileContainer = new VisualElement();
-                fileContainer.style.marginBottom = 8;
-
-                var fileButton = new Button(() =>
-                {
-                    SelectAssetInProject(projectPath);
-                })
-                {
-                    text = $"- {projectPath}"
-                };
-                fileButton.style.fontSize = 12;
-                fileButton.style.marginLeft = 5;
-                fileButton.style.color = new Color(0.5f, 1f, 0.5f);
-                fileButton.style.unityTextAlign = TextAnchor.MiddleLeft;
-                fileButton.style.backgroundColor = Color.clear;
-                fileButton.style.borderLeftWidth = 0;
-                fileButton.style.borderRightWidth = 0;
-                fileButton.style.borderTopWidth = 0;
-                fileButton.style.borderBottomWidth = 0;
-
-                fileButton.RegisterCallback<MouseEnterEvent>((evt) =>
-                {
-                    fileButton.style.backgroundColor = new Color(0.3f, 0.4f, 0.3f, 0.2f);
-                });
-                fileButton.RegisterCallback<MouseLeaveEvent>((evt) =>
-                {
-                    fileButton.style.backgroundColor = Color.clear;
-                });
-
-                fileContainer.Add(fileButton);
-
-                var fileLevelFileIds = fileIdLookup.TryGetValue(projectPath, out var fileRemaps)
-                    ? fileRemaps
-                    : null;
-                if (fileLevelFileIds != null)
-                {
-                    foreach (var remap in fileLevelFileIds)
-                    {
-                        fileContainer.Add(BuildFileIdRow(remap));
-                    }
-                }
-
-                if (_report.FileDependencyUpdates != null && _report.FileDependencyUpdates.ContainsKey(projectPath))
-                {
-                    var dependencies = _report.FileDependencyUpdates[projectPath];
-                    foreach (var dep in dependencies)
-                    {
-                        var depColumn = new VisualElement();
-                        depColumn.style.marginLeft = 25;
-                        depColumn.style.marginTop = 2;
-                        depColumn.style.marginBottom = 4;
-                        depColumn.style.flexDirection = FlexDirection.Column;
-
-                        var depHeader = new VisualElement();
-                        depHeader.style.flexDirection = FlexDirection.Row;
-                        depHeader.style.alignItems = Align.Center;
-
-                        var arrowLabel = new Label("->");
-                        arrowLabel.style.fontSize = 10;
-                        arrowLabel.style.color = new Color(0.7f, 0.7f, 0.7f);
-                        arrowLabel.style.marginRight = 5;
-                        depHeader.Add(arrowLabel);
-
-                        var depButton = new Button(() =>
-                        {
-                            string depProjectPath = ConvertToUnityAssetPath(dep.DependencyPath.Replace(".meta", ""));
-                            SelectAssetInProject(depProjectPath);
-                        })
-                        {
-                            text = dep.DependencyName
-                        };
-                        depButton.style.fontSize = 10;
-                        depButton.style.color = new Color(0.7f, 0.7f, 0.7f);
-                        depButton.style.backgroundColor = Color.clear;
-                        depButton.style.borderLeftWidth = 0;
-                        depButton.style.borderRightWidth = 0;
-                        depButton.style.borderTopWidth = 0;
-                        depButton.style.borderBottomWidth = 0;
-                        depButton.style.marginRight = 5;
-                        depButton.style.unityTextAlign = TextAnchor.MiddleLeft;
-
-                        depButton.RegisterCallback<MouseEnterEvent>((evt) =>
-                        {
-                            depButton.style.color = new Color(0.6f, 0.8f, 1f);
-                        });
-                        depButton.RegisterCallback<MouseLeaveEvent>((evt) =>
-                        {
-                            depButton.style.color = new Color(0.7f, 0.7f, 0.7f);
-                        });
-
-                        depHeader.Add(depButton);
-                        depColumn.Add(depHeader);
-
-                        var guidRow = new VisualElement();
-                        guidRow.style.flexDirection = FlexDirection.Row;
-                        guidRow.style.alignItems = Align.Center;
-                        guidRow.style.marginLeft = 15;
-                        guidRow.style.marginTop = 2;
-
-                        var guidLabel = new Label("GUID:");
-                        guidLabel.style.fontSize = 9;
-                        guidLabel.style.marginRight = 6;
-                        guidRow.Add(guidLabel);
-
-                        var oldGuidButton = CreateGuidButton(dep.OldGuid, null, new Color(0.3f, 0.15f, 0.15f, 0.2f));
-                        oldGuidButton.style.fontSize = 9;
-                        guidRow.Add(oldGuidButton);
-
-                        var guidArrow = new Label(" -> ");
-                        guidArrow.style.fontSize = 9;
-                        guidArrow.style.marginLeft = 4;
-                        guidArrow.style.marginRight = 4;
-                        guidRow.Add(guidArrow);
-
-                        var newGuidButton = CreateGuidButton(dep.NewGuid, null, new Color(0.15f, 0.3f, 0.15f, 0.2f));
-                        newGuidButton.style.fontSize = 9;
-                        guidRow.Add(newGuidButton);
-
-                        depColumn.Add(guidRow);
-
-                        var depPathNormalized = NormalizePath(ConvertToUnityAssetPath(dep.DependencyPath.Replace(".meta", "")));
-                        if (fileIdLookup.TryGetValue(depPathNormalized, out var depFileIds))
-                        {
-                            foreach (var remap in depFileIds)
-                            {
-                                depColumn.Add(BuildFileIdRow(remap));
-                            }
-                        }
-
-                        fileContainer.Add(depColumn);
-                    }
-                }
-
-                fileListContainer.Add(fileContainer);
-            }
-
-            section.Add(fileListContainer);
-            return section;
-        }
-
-        private VisualElement CreateDuplicateAssembliesSection()
-        {
-            var section = new VisualElement();
-            section.style.marginBottom = 20;
-            section.style.marginTop = 10;
-
-            var titleLabel = new Label($"Duplicate Assemblies Skipped ({_report.DuplicateAssemblies.Count})");
-            titleLabel.style.fontSize = 14;
-            titleLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
-            titleLabel.style.marginBottom = 8;
-            titleLabel.style.color = new Color(1f, 0.6f, 0.3f); // Orange color for visibility
-            section.Add(titleLabel);
-
-            var fileListContainer = new ScrollView(ScrollViewMode.Vertical);
-            fileListContainer.style.maxHeight = 200;
-            fileListContainer.style.backgroundColor = new Color(0.35f, 0.2f, 0.1f, 0.15f);
-            fileListContainer.style.paddingTop = 10;
-            fileListContainer.style.paddingBottom = 10;
-            fileListContainer.style.paddingLeft = 10;
-            fileListContainer.style.paddingRight = 10;
-            fileListContainer.style.borderTopLeftRadius = 5;
-            fileListContainer.style.borderTopRightRadius = 5;
-            fileListContainer.style.borderBottomLeftRadius = 5;
-            fileListContainer.style.borderBottomRightRadius = 5;
-
-            foreach (var assemblyInfo in _report.DuplicateAssemblies.OrderBy(a => a.AssemblyName))
-            {
-                var assemblyContainer = new VisualElement();
-                assemblyContainer.style.marginBottom = 5;
-
-                var assemblyLabel = new Label($"Assembly: {assemblyInfo.AssemblyName}");
-                assemblyLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
-                assemblyLabel.style.marginBottom = 2;
-                assemblyContainer.Add(assemblyLabel);
-
-                var folderLabel = new Label($"  Folder: {assemblyInfo.FolderPath}");
-                folderLabel.style.opacity = 0.8f;
-                folderLabel.style.marginLeft = 10;
-                assemblyContainer.Add(folderLabel);
-
-                fileListContainer.Add(assemblyContainer);
-            }
-
-            section.Add(fileListContainer);
-            return section;
-        }
-
-        private VisualElement CreateDuplicateShadersSection()
-        {
-            var section = new VisualElement();
-            section.style.marginBottom = 20;
-            section.style.marginTop = 10;
-
-            var titleLabel = new Label($"Duplicate Shaders Skipped ({_report.DuplicateShaders.Count})");
-            titleLabel.style.fontSize = 14;
-            titleLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
-            titleLabel.style.marginBottom = 8;
-            titleLabel.style.color = new Color(1f, 0.8f, 0.4f); // Yellow/orange color for visibility
-            section.Add(titleLabel);
-
-            var fileListContainer = new ScrollView(ScrollViewMode.Vertical);
-            fileListContainer.style.maxHeight = 200;
-            fileListContainer.style.backgroundColor = new Color(0.3f, 0.25f, 0.1f, 0.15f);
-            fileListContainer.style.paddingTop = 10;
-            fileListContainer.style.paddingBottom = 10;
-            fileListContainer.style.paddingLeft = 10;
-            fileListContainer.style.paddingRight = 10;
-            fileListContainer.style.borderTopLeftRadius = 5;
-            fileListContainer.style.borderTopRightRadius = 5;
-            fileListContainer.style.borderBottomLeftRadius = 5;
-            fileListContainer.style.borderBottomRightRadius = 5;
-
-            foreach (var file in _report.DuplicateShaders.OrderBy(f => f))
-            {
-                var fileButton = new Button(() =>
-                {
-                    SelectAssetInProject(file);
-                })
-                {
-                    text = file
-                };
-                fileButton.style.unityTextAlign = TextAnchor.MiddleLeft;
-                fileButton.style.paddingLeft = 5;
-                fileButton.style.paddingTop = 2;
-                fileButton.style.paddingBottom = 2;
-                fileButton.style.marginBottom = 2;
-                fileButton.style.backgroundColor = new Color(0, 0, 0, 0);
-                fileButton.style.borderLeftWidth = 0;
-                fileButton.style.borderRightWidth = 0;
-                fileButton.style.borderTopWidth = 0;
-                fileButton.style.borderBottomWidth = 0;
-                fileListContainer.Add(fileButton);
-            }
-
-            section.Add(fileListContainer);
-            return section;
-        }
-
-        private VisualElement CreateOrphanReferencesSection()
-        {
-            // Red-tinted to signal these are project-data errors (the sync didn't fix them and
-            // can't, without user input). One row per (referencing asset, dead GUID); rows with a
-            // filename-proximity suggestion get an "Apply" button that rewrites the file in place.
-            var section = new VisualElement();
-            section.style.marginBottom = 20;
-            section.style.marginTop = 10;
-
-            int autoFixed = _report.OrphanReferences.Count(o => o.WasAutoFixed);
-            int needsAttention = _report.OrphanReferences.Count - autoFixed;
-            var titleLabel = new Label($"Orphan References ({_report.OrphanReferences.Count} — {autoFixed} auto-fixed, {needsAttention} need attention)");
-            titleLabel.style.fontSize = 14;
-            titleLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
-            titleLabel.style.marginBottom = 4;
-            titleLabel.style.color = needsAttention > 0
-                ? new Color(1f, 0.55f, 0.55f)
-                : new Color(0.6f, 1f, 0.6f);
-            section.Add(titleLabel);
-
-            var helpLabel = new Label(
+            var orphans = _report.OrphanReferences;
+            int autoFixed = orphans.Count(o => o.WasAutoFixed);
+            int needsAttention = orphans.Count - autoFixed;
+            var list = AddListSection(
+                $"Orphan References ({orphans.Count} — {autoFixed} auto-fixed, {needsAttention} need attention)",
+                new Color(0.35f, 0.18f, 0.18f, 0.18f),
+                needsAttention > 0 ? new Color(1f, 0.55f, 0.55f) : FixedColor,
+                320,
                 "GUIDs referenced by main-project YAML that resolve to no asset in either project. " +
                 "Typical cause: a previous dump imported a font/material whose internal references " +
                 "point to an atlas GUID that no longer exists. Entries marked ✓ were rewritten in place " +
                 "using the filename-proximity guess; rows with no suggestion need a manual fix.");
-            helpLabel.style.fontSize = 11;
-            helpLabel.style.color = new Color(0.85f, 0.85f, 0.85f);
-            helpLabel.style.marginBottom = 8;
-            helpLabel.style.whiteSpace = WhiteSpace.Normal;
-            section.Add(helpLabel);
 
-            var listContainer = new ScrollView(ScrollViewMode.Vertical);
-            listContainer.style.maxHeight = 320;
-            listContainer.style.backgroundColor = new Color(0.35f, 0.18f, 0.18f, 0.18f);
-            listContainer.style.paddingTop = 8;
-            listContainer.style.paddingBottom = 8;
-            listContainer.style.paddingLeft = 10;
-            listContainer.style.paddingRight = 10;
-            listContainer.style.borderTopLeftRadius = 5;
-            listContainer.style.borderTopRightRadius = 5;
-            listContainer.style.borderBottomLeftRadius = 5;
-            listContainer.style.borderBottomRightRadius = 5;
-
-            foreach (var orphan in _report.OrphanReferences)
-            {
-                listContainer.Add(BuildOrphanRow(orphan));
-            }
-
-            section.Add(listContainer);
-            return section;
+            foreach (var orphan in orphans)
+                list.Add(BuildOrphanRow(orphan));
         }
 
         private VisualElement BuildOrphanRow(OrphanReference orphan)
         {
-            var row = new VisualElement();
-            row.style.flexDirection = FlexDirection.Column;
-            row.style.marginBottom = 8;
-            row.style.paddingTop = 4;
-            row.style.paddingBottom = 4;
-            row.style.paddingLeft = 6;
-            row.style.paddingRight = 6;
-            row.style.backgroundColor = new Color(0, 0, 0, 0.15f);
-            row.style.borderTopLeftRadius = 3;
-            row.style.borderTopRightRadius = 3;
-            row.style.borderBottomLeftRadius = 3;
-            row.style.borderBottomRightRadius = 3;
-
-            // First line: referencing asset (clickable, jumps to it in the Project view). Prefix
-            // with a ✓ for auto-fixed rows so the eye can pick them out instantly when scrolling.
-            string buttonPrefix = orphan.WasAutoFixed ? "✓ " : string.Empty;
-            var assetButton = new Button(() => SelectAssetInProject(orphan.AssetPath))
+            var row = Styled(new VisualElement(), s =>
             {
-                text = $"{buttonPrefix}{orphan.AssetPath}:{orphan.LineNumber}" + (orphan.Occurrences > 1 ? $"  ×{orphan.Occurrences}" : "")
-            };
-            assetButton.style.unityTextAlign = TextAnchor.MiddleLeft;
-            assetButton.style.unityFontStyleAndWeight = FontStyle.Bold;
-            assetButton.style.color = orphan.WasAutoFixed
-                ? new Color(0.6f, 1f, 0.6f)
-                : new Color(1f, 0.8f, 0.8f);
-            assetButton.style.backgroundColor = Color.clear;
-            assetButton.style.borderLeftWidth = 0;
-            assetButton.style.borderRightWidth = 0;
-            assetButton.style.borderTopWidth = 0;
-            assetButton.style.borderBottomWidth = 0;
-            assetButton.style.paddingLeft = 0;
-            row.Add(assetButton);
+                Box(s, new Color(0, 0, 0, 0.15f), 4, 6, 3);
+                s.marginBottom = 8;
+            });
 
-            // Second line: the orphan GUID itself, optionally annotated with what it was rewritten to.
-            string orphanText = orphan.WasAutoFixed
-                ? $"Rewrote {orphan.Occurrences} reference(s): {orphan.OrphanGuid} → {orphan.SuggestedGuid}"
-                : $"Dead reference → guid: {orphan.OrphanGuid}";
-            var orphanLine = new Label(orphanText);
-            orphanLine.style.fontSize = 11;
-            orphanLine.style.marginLeft = 12;
-            orphanLine.style.color = orphan.WasAutoFixed
-                ? new Color(0.7f, 0.95f, 0.7f)
-                : new Color(0.95f, 0.7f, 0.7f);
-            row.Add(orphanLine);
+            var text = $"{(orphan.WasAutoFixed ? "✓ " : "")}{orphan.AssetPath}:{orphan.LineNumber}"
+                       + (orphan.Occurrences > 1 ? $"  ×{orphan.Occurrences}" : "");
+            row.Add(Styled(Link(text, orphan.AssetPath, orphan.WasAutoFixed ? FixedColor : new Color(1f, 0.8f, 0.8f)), s =>
+            {
+                s.unityFontStyleAndWeight = FontStyle.Bold;
+                s.paddingLeft = 0;
+            }));
 
-            // Third line: target of the (auto-applied or proposed) fix.
+            row.Add(Detail(orphan.WasAutoFixed
+                    ? $"Rewrote {orphan.Occurrences} reference(s): {orphan.OrphanGuid} → {orphan.SuggestedGuid}"
+                    : $"Dead reference → guid: {orphan.OrphanGuid}",
+                orphan.WasAutoFixed ? FixedTextColor : new Color(0.95f, 0.7f, 0.7f)));
+
             if (orphan.WasAutoFixed)
             {
-                var targetLabel = new Label($"→ {orphan.SuggestedAssetPath} ({orphan.SuggestionReason})");
-                targetLabel.style.fontSize = 11;
-                targetLabel.style.marginLeft = 12;
-                targetLabel.style.color = new Color(0.7f, 0.95f, 0.7f);
-                targetLabel.style.whiteSpace = WhiteSpace.Normal;
-                row.Add(targetLabel);
+                row.Add(Detail($"→ {orphan.SuggestedAssetPath} ({orphan.SuggestionReason})", FixedTextColor));
             }
             else if (!string.IsNullOrEmpty(orphan.SuggestedGuid))
             {
-                // The scanner wanted to fix this but couldn't (file likely read-only / locked).
-                // Keep the Apply button as a manual fallback.
-                var suggestionContainer = new VisualElement();
-                suggestionContainer.style.flexDirection = FlexDirection.Row;
-                suggestionContainer.style.alignItems = Align.Center;
-                suggestionContainer.style.marginLeft = 12;
-                suggestionContainer.style.marginTop = 2;
-
-                var suggestionLabel = new Label($"Suggested: {orphan.SuggestedAssetPath} ({orphan.SuggestedGuid}) — {orphan.SuggestionReason}. Auto-apply failed, retry here:");
-                suggestionLabel.style.fontSize = 11;
-                suggestionLabel.style.color = new Color(0.8f, 1f, 0.8f);
-                suggestionLabel.style.flexGrow = 1f;
-                suggestionLabel.style.whiteSpace = WhiteSpace.Normal;
-                suggestionContainer.Add(suggestionLabel);
-
-                var applyButton = new Button(() => ApplyOrphanFix(orphan, row))
+                // The scanner had a suggestion but couldn't write it (file likely read-only / locked).
+                var retry = Row(12, 2);
+                retry.Add(Styled(Detail($"Suggested: {orphan.SuggestedAssetPath} ({orphan.SuggestedGuid}) — {orphan.SuggestionReason}. Auto-apply failed, retry here:",
+                    new Color(0.8f, 1f, 0.8f)), s => { s.marginLeft = 0; s.flexGrow = 1f; }));
+                retry.Add(Styled(new Button(() => ApplyOrphanFix(orphan, row)) { text = "Retry" }, s =>
                 {
-                    text = "Retry"
-                };
-                applyButton.style.height = 22;
-                applyButton.style.minWidth = 60;
-                applyButton.style.marginLeft = 8;
-                suggestionContainer.Add(applyButton);
-
-                row.Add(suggestionContainer);
+                    s.height = 22;
+                    s.minWidth = 60;
+                    s.marginLeft = 8;
+                }));
+                row.Add(retry);
             }
             else
             {
-                var noSuggestion = new Label("No suggestion (manual fix required)");
-                noSuggestion.style.fontSize = 11;
-                noSuggestion.style.marginLeft = 12;
-                noSuggestion.style.color = new Color(0.7f, 0.7f, 0.7f);
-                noSuggestion.style.unityFontStyleAndWeight = FontStyle.Italic;
-                row.Add(noSuggestion);
+                row.Add(Styled(Detail("No suggestion (manual fix required)", Gray), s => s.unityFontStyleAndWeight = FontStyle.Italic));
             }
 
             return row;
         }
 
-        /// <summary>
-        /// Rewrites every reference to the orphan GUID in the row's asset file to the suggested
-        /// GUID, then triggers a Unity import on the touched file. Replaces inside the row's UI
-        /// with a confirmation banner so the user sees the result.
-        /// </summary>
+        // Rewrites the orphan GUID to the suggested one and reimports the file.
         private void ApplyOrphanFix(OrphanReference orphan, VisualElement row)
         {
-            if (orphan == null || string.IsNullOrEmpty(orphan.AssetPath) || string.IsNullOrEmpty(orphan.OrphanGuid) || string.IsNullOrEmpty(orphan.SuggestedGuid))
-            {
+            const string title = "Apply Orphan Fix";
+            if (string.IsNullOrEmpty(orphan.AssetPath) || string.IsNullOrEmpty(orphan.OrphanGuid) || string.IsNullOrEmpty(orphan.SuggestedGuid))
                 return;
-            }
 
-            // The orphan's AssetPath is a Unity-style "Assets/..." path. Reconstruct the OS path
-            // so we can write to it directly — File.* APIs don't understand "Assets/" rooting.
-            string projectRoot = Directory.GetParent(Application.dataPath).FullName;
-            string osPath = Path.Combine(projectRoot, orphan.AssetPath.Replace('/', Path.DirectorySeparatorChar));
-
+            string osPath = Path.Combine(ProjectRoot, orphan.AssetPath.Replace('/', Path.DirectorySeparatorChar));
             if (!File.Exists(osPath))
             {
-                EditorUtility.DisplayDialog("Apply Orphan Fix", $"Could not find file on disk:\n{osPath}", "OK");
+                EditorUtility.DisplayDialog(title, $"Could not find file on disk:\n{osPath}", "OK");
                 return;
             }
 
@@ -1260,405 +557,191 @@ namespace DivineDragon
             try
             {
                 string content = File.ReadAllText(osPath);
-                // Count BEFORE replacing — old and new GUID are both 32 hex chars, so file length
-                // doesn't change. We need an explicit count to know whether anything happened.
-                replacements = CountOccurrences(content, orphan.OrphanGuid);
+                // Both GUIDs are 32 hex chars, so the file length can't show whether anything changed.
+                replacements = Regex.Matches(content, Regex.Escape(orphan.OrphanGuid)).Count;
                 if (replacements == 0)
                 {
-                    EditorUtility.DisplayDialog("Apply Orphan Fix", "No occurrences of the orphan GUID were found — the file may have changed since the report was generated.", "OK");
+                    EditorUtility.DisplayDialog(title, "No occurrences of the orphan GUID were found — the file may have changed since the report was generated.", "OK");
                     return;
                 }
-
-                content = content.Replace(orphan.OrphanGuid, orphan.SuggestedGuid);
-                File.WriteAllText(osPath, content);
+                File.WriteAllText(osPath, content.Replace(orphan.OrphanGuid, orphan.SuggestedGuid));
             }
             catch (Exception ex)
             {
-                EditorUtility.DisplayDialog("Apply Orphan Fix", $"Failed to rewrite {orphan.AssetPath}:\n{ex.Message}", "OK");
+                EditorUtility.DisplayDialog(title, $"Failed to rewrite {orphan.AssetPath}:\n{ex.Message}", "OK");
                 return;
             }
 
             AssetDatabase.ImportAsset(orphan.AssetPath, ImportAssetOptions.ForceUpdate);
             Debug.Log($"[GUID Sync] Replaced {replacements} orphan GUID reference(s) in {orphan.AssetPath} → {orphan.SuggestedGuid}");
 
-            // Swap the row content for a "fixed" banner so the user sees the change took effect.
             row.Clear();
-            var banner = new Label($"✓ {orphan.AssetPath}: rewrote {replacements} reference(s) to {orphan.SuggestedAssetPath}");
-            banner.style.color = new Color(0.6f, 1f, 0.6f);
-            banner.style.unityFontStyleAndWeight = FontStyle.Bold;
-            banner.style.whiteSpace = WhiteSpace.Normal;
-            row.Add(banner);
+            row.Add(Styled(MakeLabel($"✓ {orphan.AssetPath}: rewrote {replacements} reference(s) to {orphan.SuggestedAssetPath}", bold: true, color: FixedColor),
+                s => s.whiteSpace = WhiteSpace.Normal));
         }
 
-        private static int CountOccurrences(string haystack, string needle)
+        private void AddTimingSection(VisualElement root)
         {
-            if (string.IsNullOrEmpty(haystack) || string.IsNullOrEmpty(needle)) return 0;
-            int count = 0;
-            int i = 0;
-            while ((i = haystack.IndexOf(needle, i, StringComparison.Ordinal)) >= 0)
+            var t = _report.Timing;
+            var columns = Styled(new VisualElement(), s =>
             {
-                count++;
-                i += needle.Length;
-            }
-            return count;
-        }
+                s.flexDirection = FlexDirection.Row;
+                s.flexWrap = Wrap.Wrap;
+                s.maxWidth = 640;
+                s.minHeight = 120;
+            });
 
-        private VisualElement CreateSkippedFilesSection()
-        {
-            var section = new VisualElement();
-            section.style.marginBottom = 20;
-            section.style.marginTop = 10;
+            Label TimingLabel(string text, bool bold) => Styled(MakeLabel(text, 12, bold), s => s.marginBottom = 4);
 
-            var titleLabel = new Label($"Files Skipped ({_report.SkippedFiles.Count})");
-            titleLabel.style.fontSize = 14;
-            titleLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
-            titleLabel.style.marginBottom = 8;
-            section.Add(titleLabel);
-
-            var fileListContainer = new ScrollView(ScrollViewMode.Vertical);
-            fileListContainer.style.maxHeight = 200;
-            fileListContainer.style.backgroundColor = new Color(0.3f, 0.3f, 0.2f, 0.1f);
-            fileListContainer.style.paddingTop = 10;
-            fileListContainer.style.paddingBottom = 10;
-            fileListContainer.style.paddingLeft = 10;
-            fileListContainer.style.paddingRight = 10;
-            fileListContainer.style.borderTopLeftRadius = 5;
-            fileListContainer.style.borderTopRightRadius = 5;
-            fileListContainer.style.borderBottomLeftRadius = 5;
-            fileListContainer.style.borderBottomRightRadius = 5;
-
-            foreach (var file in _report.SkippedFiles)
+            // Columns without a header show their entries in bold; a header column lists plain entries under a bold title.
+            void AddColumn(string header, params (string name, long ms)[] entries)
             {
-                var fileButton = new Button(() =>
-                {
-                    SelectAssetInProject(file);
-                })
-                {
-                    text = $"- {file}"
-                };
-                fileButton.style.fontSize = 12;
-                fileButton.style.marginLeft = 5;
-                fileButton.style.marginBottom = 3;
-                fileButton.style.color = new Color(1f, 1f, 0.5f);
-                fileButton.style.unityTextAlign = TextAnchor.MiddleLeft;
-                fileButton.style.backgroundColor = Color.clear;
-                fileButton.style.borderLeftWidth = 0;
-                fileButton.style.borderRightWidth = 0;
-                fileButton.style.borderTopWidth = 0;
-                fileButton.style.borderBottomWidth = 0;
+                var present = entries.Where(e => e.ms > 0).ToList();
+                if (present.Count == 0)
+                    return;
 
-                fileButton.RegisterCallback<MouseEnterEvent>((evt) =>
+                var column = Styled(new VisualElement(), s =>
                 {
-                    fileButton.style.backgroundColor = new Color(0.4f, 0.4f, 0.3f, 0.2f);
+                    Box(s, new Color(0.15f, 0.15f, 0.15f, 0.15f), 10, 12, 5);
+                    s.marginRight = 10;
+                    s.marginBottom = 10;
                 });
-                fileButton.RegisterCallback<MouseLeaveEvent>((evt) =>
-                {
-                    fileButton.style.backgroundColor = Color.clear;
-                });
-
-                fileListContainer.Add(fileButton);
+                if (header != null)
+                    column.Add(TimingLabel(header, true));
+                foreach (var (name, ms) in present)
+                    column.Add(TimingLabel($"- {name}: {FormatDuration(ms)}", header == null));
+                columns.Add(column);
             }
 
-            section.Add(fileListContainer);
-            return section;
-        }
+            AddColumn(null, ("AssetRipper", t.AssetRipperMs), ("Planning", t.PlanMs), ("Execution", t.ExecutionMs), ("Report", t.ReportMs), ("Total", t.TotalMs));
+            AddColumn("Execution Breakdown", ("Directory Creation", t.DirectoryCreateMs), ("File Copy", t.CopyMs), ("Script Remap", t.ScriptRemapMs));
+            AddColumn("GUID Sync", ("Analyze", t.GuidAnalyzeMs), ("Apply", t.GuidApplyMs), ("Total", t.GuidTotalMs));
+            AddColumn(null, ("Cleanup", t.CleanupMs));
 
-        private VisualElement CreateExportButtons()
-        {
-            var buttonContainer = new VisualElement();
-            buttonContainer.style.flexDirection = FlexDirection.Row;
-            buttonContainer.style.alignItems = Align.FlexStart;
-            buttonContainer.style.marginTop = 6;
-            buttonContainer.style.marginBottom = 18;
+            if (columns.childCount == 0)
+                return;
 
-            var jsonButton = new Button(() =>
-            {
-                var path = _reportPath ?? ResolveReportPath();
-                if (!string.IsNullOrEmpty(path) && File.Exists(path))
-                {
-                    EditorUtility.RevealInFinder(path);
-                }
-                else
-                {
-                    Debug.LogWarning("No persisted GUID sync report found to reveal.");
-                }
-            })
-            {
-                text = "Show JSON Report"
-            };
-            jsonButton.style.minWidth = 190;
-            jsonButton.style.height = 26;
-            jsonButton.style.alignSelf = Align.FlexStart;
-            jsonButton.style.paddingLeft = 10;
-            jsonButton.style.paddingRight = 10;
-            jsonButton.style.marginLeft = 2;
-            buttonContainer.Add(jsonButton);
-
-            return buttonContainer;
-        }
-
-        private VisualElement CreateTimingSection()
-        {
-            var timing = _report?.Timing;
-            if (timing == null)
-            {
-                return null;
-            }
-
-            bool HasAnyValues(params long[] values) => values.Any(v => v > 0);
-
-            if (!HasAnyValues(
-                    timing.AssetRipperMs,
-                    timing.PlanMs,
-                    timing.ExecutionMs,
-                    timing.ReportMs,
-                    timing.TotalMs,
-                    timing.DirectoryCreateMs,
-                    timing.CopyMs,
-                    timing.ScriptRemapMs,
-                    timing.GuidAnalyzeMs,
-                    timing.GuidApplyMs,
-                    timing.GuidTotalMs,
-                    timing.CleanupMs))
-            {
-                return null;
-            }
-
-            Label CreateRow(string label, long value, bool emphasize = false, float indent = 0f)
-            {
-                bool isHeader = emphasize && value <= 0;
-                string text;
-                if (isHeader)
-                {
-                    text = label;
-                }
-                else
-                {
-                    text = value > 0
-                        ? $"- {label}: {FormatDuration(value)}"
-                        : $"- {label}";
-                }
-
-                var row = new Label(text);
-                row.style.fontSize = 12;
-                row.style.marginBottom = 4;
-                row.style.marginLeft = isHeader ? 0f : indent;
-                if (emphasize)
-                {
-                    row.style.unityFontStyleAndWeight = FontStyle.Bold;
-                }
-                return row;
-            }
-
-            var container = new VisualElement();
-            container.style.marginBottom = 20;
-
-            var title = new Label("Timing");
-            title.style.fontSize = 14;
-            title.style.unityFontStyleAndWeight = FontStyle.Bold;
-            title.style.marginBottom = 6;
-            container.Add(title);
-
-            VisualElement CreateColumn(IEnumerable<Label> rows)
-            {
-                var column = new VisualElement();
-                column.style.backgroundColor = new Color(0.15f, 0.15f, 0.15f, 0.15f);
-                column.style.paddingTop = 10;
-                column.style.paddingBottom = 10;
-                column.style.paddingLeft = 12;
-                column.style.paddingRight = 12;
-                column.style.borderTopLeftRadius = 5;
-                column.style.borderTopRightRadius = 5;
-                column.style.borderBottomLeftRadius = 5;
-                column.style.borderBottomRightRadius = 5;
-                column.style.flexDirection = FlexDirection.Column;
-                column.style.marginRight = 10;
-                column.style.marginBottom = 10;
-
-                foreach (var row in rows)
-                {
-                    column.Add(row);
-                }
-
-                return column;
-            }
-
-            var columns = new VisualElement();
-            columns.style.flexDirection = FlexDirection.Row;
-            columns.style.flexWrap = Wrap.Wrap;
-            columns.style.maxWidth = 640;
-            columns.style.minHeight = 120;
-
-            var primaryRows = new List<Label>();
-            if (timing.AssetRipperMs > 0)
-                primaryRows.Add(CreateRow("AssetRipper", timing.AssetRipperMs, true));
-            if (timing.PlanMs > 0)
-                primaryRows.Add(CreateRow("Planning", timing.PlanMs, true));
-            if (timing.ExecutionMs > 0)
-                primaryRows.Add(CreateRow("Execution", timing.ExecutionMs, true));
-            if (timing.ReportMs > 0)
-                primaryRows.Add(CreateRow("Report", timing.ReportMs, true));
-            if (timing.TotalMs > 0)
-                primaryRows.Add(CreateRow("Total", timing.TotalMs, true));
-
-            if (primaryRows.Count > 0)
-            {
-                columns.Add(CreateColumn(primaryRows));
-            }
-
-            if (HasAnyValues(timing.DirectoryCreateMs, timing.CopyMs, timing.ScriptRemapMs))
-            {
-                var executionRows = new List<Label>
-                {
-                    CreateRow("Execution Breakdown", 0, true)
-                };
-
-                if (timing.DirectoryCreateMs > 0)
-                    executionRows.Add(CreateRow("Directory Creation", timing.DirectoryCreateMs));
-                if (timing.CopyMs > 0)
-                    executionRows.Add(CreateRow("File Copy", timing.CopyMs));
-                if (timing.ScriptRemapMs > 0)
-                    executionRows.Add(CreateRow("Script Remap", timing.ScriptRemapMs));
-
-                columns.Add(CreateColumn(executionRows));
-            }
-
-            if (HasAnyValues(timing.GuidAnalyzeMs, timing.GuidApplyMs, timing.GuidTotalMs))
-            {
-                var guidRows = new List<Label>
-                {
-                    CreateRow("GUID Sync", 0, true)
-                };
-
-                if (timing.GuidAnalyzeMs > 0)
-                    guidRows.Add(CreateRow("Analyze", timing.GuidAnalyzeMs));
-                if (timing.GuidApplyMs > 0)
-                    guidRows.Add(CreateRow("Apply", timing.GuidApplyMs));
-                if (timing.GuidTotalMs > 0)
-                    guidRows.Add(CreateRow("Total", timing.GuidTotalMs));
-
-                columns.Add(CreateColumn(guidRows));
-            }
-
-            if (timing.CleanupMs > 0)
-            {
-                columns.Add(CreateColumn(new[] { CreateRow("Cleanup", timing.CleanupMs, true) }));
-            }
-
+            var container = Styled(new VisualElement(), s => s.marginBottom = 20);
+            container.Add(Styled(MakeLabel("Timing", 14, true), s => s.marginBottom = 6));
             container.Add(columns);
-            return container;
+            root.Add(container);
         }
 
-        private static string FormatDuration(long milliseconds)
+        private static string FormatDuration(long ms) =>
+            ms < 1000 ? $"{ms} ms"
+            : ms < 60000 ? $"{ms} ms ({ms / 1000.0:F2}s)"
+            : $"{ms} ms ({ms / 60000.0:F2}m)";
+
+        private static T Styled<T>(T element, Action<IStyle> apply) where T : VisualElement
         {
-            if (milliseconds <= 0)
-            {
-                return "0 ms";
-            }
-
-            var ts = TimeSpan.FromMilliseconds(milliseconds);
-            if (ts.TotalSeconds < 1)
-            {
-                return $"{milliseconds} ms";
-            }
-
-            if (ts.TotalMinutes < 1)
-            {
-                return $"{milliseconds} ms ({ts.TotalSeconds:F2}s)";
-            }
-
-            return $"{milliseconds} ms ({ts.TotalMinutes:F2}m)";
+            apply(element.style);
+            return element;
         }
 
-
-        private Button CreateGuidButton(string guid, string label = null, Color? backgroundColor = null)
+        private static void Box(IStyle s, Color background, float padVertical, float padHorizontal, float radius)
         {
-            var button = new Button(() =>
-            {
-                GUIUtility.systemCopyBuffer = guid;
-            })
-            {
-                text = label ?? guid
-            };
+            s.backgroundColor = background;
+            s.paddingTop = s.paddingBottom = padVertical;
+            s.paddingLeft = s.paddingRight = padHorizontal;
+            s.borderTopLeftRadius = s.borderTopRightRadius = s.borderBottomLeftRadius = s.borderBottomRightRadius = radius;
+        }
 
-            button.style.fontSize = 9;
-            button.style.backgroundColor = backgroundColor ?? new Color(0.15f, 0.15f, 0.2f, 0.3f);
-            button.style.borderLeftWidth = 0;
-            button.style.borderRightWidth = 0;
-            button.style.borderTopWidth = 0;
-            button.style.borderBottomWidth = 0;
-            button.style.paddingLeft = 2;
-            button.style.paddingRight = 2;
+        private static Label MakeLabel(string text, int fontSize = 0, bool bold = false, Color? color = null)
+        {
+            var label = new Label(text);
+            if (fontSize > 0)
+                label.style.fontSize = fontSize;
+            if (bold)
+                label.style.unityFontStyleAndWeight = FontStyle.Bold;
+            if (color.HasValue)
+                label.style.color = color.Value;
+            return label;
+        }
 
+        private static Label FieldLabel(string text) => Styled(MakeLabel(text, 9), s => s.marginRight = 6);
+
+        private static Label Detail(string text, Color color) => Styled(MakeLabel(text, 11, color: color), s =>
+        {
+            s.marginLeft = 12;
+            s.whiteSpace = WhiteSpace.Normal;
+        });
+
+        private static VisualElement Row(float marginLeft = 0, float marginTop = 0) => Styled(new VisualElement(), s =>
+        {
+            s.flexDirection = FlexDirection.Row;
+            s.alignItems = Align.Center;
+            s.marginLeft = marginLeft;
+            s.marginTop = marginTop;
+        });
+
+        private static Button FlatButton(string text, Action onClick, int fontSize)
+        {
+            var button = new Button(onClick) { text = text };
+            var s = button.style;
+            s.fontSize = fontSize;
+            s.unityTextAlign = TextAnchor.MiddleLeft;
+            s.backgroundColor = Color.clear;
+            s.borderLeftWidth = s.borderRightWidth = s.borderTopWidth = s.borderBottomWidth = 0;
             return button;
         }
 
-        private Button CreateCopyButton(string value, Color? backgroundColor = null)
+        private static Button Link(string text, string assetPath, Color? color = null, int fontSize = 12)
         {
-            var button = new Button(() =>
-            {
-                GUIUtility.systemCopyBuffer = value;
-            })
-            {
-                text = value
-            };
-
-            button.style.fontSize = 9;
-            button.style.backgroundColor = backgroundColor ?? new Color(0.2f, 0.2f, 0.2f, 0.3f);
-            button.style.borderLeftWidth = 0;
-            button.style.borderRightWidth = 0;
-            button.style.borderTopWidth = 0;
-            button.style.borderBottomWidth = 0;
-            button.style.paddingLeft = 2;
-            button.style.paddingRight = 2;
-
+            var button = FlatButton(text, () => SelectAssetInProject(assetPath), fontSize);
+            var normal = color.HasValue ? new StyleColor(color.Value) : new StyleColor(StyleKeyword.Null);
+            button.style.color = normal;
+            button.RegisterCallback<MouseEnterEvent>(_ => button.style.color = HoverColor);
+            button.RegisterCallback<MouseLeaveEvent>(_ => button.style.color = normal);
             return button;
         }
 
-        private static readonly Dictionary<string, string> _findAssetsByNameCache
-            = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        private string ConvertToUnityAssetPath(string filePath)
+        private static Button CopyButton(string value, Color background)
         {
-            string assetsKeyword = "Assets" + System.IO.Path.DirectorySeparatorChar;
-            int assetsIndex = filePath.LastIndexOf(assetsKeyword);
+            var button = FlatButton(value, () => GUIUtility.systemCopyBuffer = value, 9);
+            button.style.backgroundColor = background;
+            button.style.paddingLeft = button.style.paddingRight = 2;
+            return button;
+        }
 
+        private static VisualElement ChangeRow(string label, string oldValue, string newValue, float marginLeft = 10)
+        {
+            var row = Row(marginLeft, 3);
+            row.Add(FieldLabel(label));
+            row.Add(CopyButton(oldValue, OldColor));
+            row.Add(Styled(MakeLabel(" -> ", 9), s => { s.marginLeft = 6; s.marginRight = 6; }));
+            row.Add(CopyButton(newValue, NewColor));
+            return row;
+        }
+
+        private static string NormalizePath(string rawPath) => rawPath?.Replace(".meta", string.Empty).Replace('\\', '/');
+
+        private static string ConvertToUnityAssetPath(string filePath)
+        {
+            int assetsIndex = filePath.LastIndexOf("Assets" + Path.DirectorySeparatorChar);
             if (assetsIndex >= 0)
+                return filePath.Substring(assetsIndex).Replace('\\', '/');
+
+            string fileName = Path.GetFileNameWithoutExtension(filePath);
+            if (!_findAssetsByNameCache.TryGetValue(fileName, out var resolved))
             {
-                string relativePath = filePath.Substring(assetsIndex);
-                return relativePath.Replace('\\', '/');
+                string[] guids = AssetDatabase.FindAssets(fileName);
+                resolved = guids.Length > 0 ? AssetDatabase.GUIDToAssetPath(guids[0]) : null;
+                _findAssetsByNameCache[fileName] = resolved;
             }
-
-            string fileName = System.IO.Path.GetFileNameWithoutExtension(filePath);
-
-            if (_findAssetsByNameCache.TryGetValue(fileName, out var cached))
-            {
-                return cached ?? filePath;
-            }
-
-            string[] guids = AssetDatabase.FindAssets(fileName);
-            string resolved = guids.Length > 0 ? AssetDatabase.GUIDToAssetPath(guids[0]) : null;
-            _findAssetsByNameCache[fileName] = resolved;
             return resolved ?? filePath;
         }
 
-        private void SelectAssetInProject(string assetPath)
+        private static void SelectAssetInProject(string assetPath)
         {
-            UnityEngine.Object asset = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(assetPath);
-
-            if (asset != null)
-            {
-                EditorGUIUtility.PingObject(asset);
-
-                Selection.activeObject = asset;
-
-                EditorUtility.FocusProjectWindow();
-
-            }
-            else
+            var asset = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(assetPath);
+            if (asset == null)
             {
                 Debug.LogWarning($"Could not find asset at path: {assetPath}");
+                return;
             }
+            EditorGUIUtility.PingObject(asset);
+            Selection.activeObject = asset;
+            EditorUtility.FocusProjectWindow();
         }
     }
 }

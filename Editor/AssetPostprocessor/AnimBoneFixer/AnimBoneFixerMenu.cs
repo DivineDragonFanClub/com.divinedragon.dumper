@@ -1,5 +1,5 @@
-using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using UnityEditor;
 using UnityEngine;
 
@@ -13,72 +13,43 @@ namespace DivineDragon.Editor
         [MenuItem("Divine Dragon/Dumper/Utilities/Anim Bone Fixer/Fix All Animations", false, 1701)]
         public static void FixAllAnimations()
         {
+            const string title = "Fix All Animations";
             if (!EditorUtility.DisplayDialog(
-                    "Fix All Animations",
+                    title,
                     "The Dumper already automatically fixes animation bone paths on import.\n\n" +
                     "However, if you have existing .anim files that were imported before this feature was added, they will still contain the old unresolved paths (e.g. path_0x12345678).\n\n" +
-                    $"This will scan every .anim file in the project and rewrite any path_0x… placeholder paths.\n\n" +
+                    "This will scan every .anim file in the project and rewrite any path_0x… placeholder paths.\n\n" +
                     "Continue?",
                     "Yes", "Cancel"))
-            {
                 return;
-            }
 
-            string[] guids = AssetDatabase.FindAssets("t:AnimationClip");
-            List<string> paths = new List<string>();
-            foreach (string guid in guids)
-            {
-                string path = AssetDatabase.GUIDToAssetPath(guid);
-                if (path.EndsWith(".anim"))
-                {
-                    paths.Add(path);
-                }
-            }
-
+            var paths = AssetDatabase.FindAssets("t:AnimationClip")
+                .Select(guid => AssetDatabase.GUIDToAssetPath(guid))
+                .Where(path => path.EndsWith(".anim"))
+                .ToList();
             if (paths.Count == 0)
             {
                 EditorUtility.DisplayDialog("No Animations Found", "No .anim files were found in the project.", "OK");
                 return;
             }
 
-            RunFixOnPaths(paths, "Fix All Animations");
-        }
-
-        private static void RunFixOnPaths(List<string> paths, string title)
-        {
             int filesFixed = 0;
             int totalReplaced = 0;
-
             for (int i = 0; i < paths.Count; i++)
             {
-                string assetPath = paths[i];
-                if (EditorUtility.DisplayCancelableProgressBar(
-                        title,
-                        $"Processing: {Path.GetFileName(assetPath)} ({i + 1}/{paths.Count})",
-                        (float)(i + 1) / paths.Count))
-                {
+                if (EditorUtility.DisplayCancelableProgressBar(title, $"Processing: {Path.GetFileName(paths[i])} ({i + 1}/{paths.Count})", (float)(i + 1) / paths.Count))
                     break;
-                }
-
-                if (AnimBoneFixer.FixAnimationClip(assetPath, out int fixedCount))
+                if (AnimBoneFixer.FixAnimationClip(paths[i], out int fixedCount))
                 {
                     filesFixed++;
                     totalReplaced += fixedCount;
                 }
             }
-
             EditorUtility.ClearProgressBar();
-
             if (filesFixed > 0)
-            {
                 AssetDatabase.SaveAssets();
-            }
 
-            string summary =
-                $"Files modified: {filesFixed}/{paths.Count}\n" +
-                $"Total paths replaced: {totalReplaced}\n" +
-                $"Bone hash map: {BoneHashMap.Count} entries";
-
+            string summary = $"Files modified: {filesFixed}/{paths.Count}\nTotal paths replaced: {totalReplaced}\nBone hash map: {BoneHashMap.Count} entries";
             EditorUtility.DisplayDialog(title + " complete", summary, "OK");
             Debug.Log($"[AnimBoneFixer] {title}: {summary.Replace('\n', ' ')}");
         }

@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using UnityEditor;
 using UnityEditor.Compilation;
 using UnityEngine;
 
@@ -18,61 +17,37 @@ namespace DivineDragon
 
         public static HashSet<string> GetExistingAssemblyNames()
         {
-            var assemblyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            var compilationAssemblies = CompilationPipeline.GetAssemblies();
-            foreach (var assembly in compilationAssemblies)
-            {
-                assemblyNames.Add(assembly.name);
-            }
-
+            var assemblyNames = new HashSet<string>(CompilationPipeline.GetAssemblies().Select(a => a.name), StringComparer.OrdinalIgnoreCase);
             Debug.Log($"Found {assemblyNames.Count} existing assemblies in project");
             return assemblyNames;
         }
 
+        /// <returns>The asmdef's name, or null if it is missing, blank or unreadable.</returns>
         public static string ExtractAssemblyName(string asmdefPath)
         {
             if (!File.Exists(asmdefPath))
                 return null;
-
             try
             {
-                string jsonContent = File.ReadAllText(asmdefPath);
-                var asmDef = JsonUtility.FromJson<AssemblyDefinition>(jsonContent);
-
-                // Return null for empty or whitespace-only names (invalid assemblies)
-                if (string.IsNullOrWhiteSpace(asmDef?.name))
-                    return null;
-
-                return asmDef.name;
+                string name = JsonUtility.FromJson<AssemblyDefinition>(File.ReadAllText(asmdefPath))?.name;
+                return string.IsNullOrWhiteSpace(name) ? null : name;
             }
             catch (Exception ex)
             {
                 Debug.LogWarning($"Failed to extract assembly name from {asmdefPath}: {ex.Message}");
+                return null;
             }
-
-            return null;
         }
 
-        public static bool IsAssemblyDefinitionFile(string filePath)
-        {
-            return !string.IsNullOrEmpty(filePath) &&
-                   filePath.EndsWith(".asmdef", StringComparison.OrdinalIgnoreCase);
-        }
+        public static bool IsAssemblyDefinitionFile(string filePath) =>
+            !string.IsNullOrEmpty(filePath) && filePath.EndsWith(".asmdef", StringComparison.OrdinalIgnoreCase);
 
-        public static string GetAssemblyFolder(string asmdefPath)
-        {
-            return Path.GetDirectoryName(asmdefPath);
-        }
+        public static string GetAssemblyFolder(string asmdefPath) => Path.GetDirectoryName(asmdefPath);
 
         public static bool IsPathInFolder(string filePath, string folderPath)
         {
             var normalizedFile = Path.GetFullPath(filePath).Replace('\\', '/');
-            var normalizedFolder = Path.GetFullPath(folderPath).Replace('\\', '/');
-
-            if (!normalizedFolder.EndsWith("/"))
-                normalizedFolder += "/";
-
+            var normalizedFolder = Path.GetFullPath(folderPath).Replace('\\', '/').TrimEnd('/') + "/";
             return normalizedFile.StartsWith(normalizedFolder, StringComparison.OrdinalIgnoreCase);
         }
     }

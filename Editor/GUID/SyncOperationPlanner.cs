@@ -3,7 +3,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using UnityEngine;
 
@@ -14,44 +13,45 @@ namespace DivineDragon
         public SyncOperations Operations { get; } = new SyncOperations();
         public HashSet<string> DirectoriesToCreate { get; } = new HashSet<string>();
         public List<ScriptUtils.ScriptMapping> StubScriptMappings { get; } = new List<ScriptUtils.ScriptMapping>();
+
+        /// <summary>Ripped shader GUID -> GUID of the same-named shader kept instead.</summary>
+        public Dictionary<string, string> ShaderGuidRemaps { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     }
 
     public static class SyncOperationPlanner
     {
         internal const string PrivateFolderSuffix = "_Resources";
-        internal const string SharedScriptsRoot = "Assets/Scripts";
-        private static readonly Regex GuidReferenceRegex = new Regex(@"guid:\s*([a-f0-9]{32})", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private const string SharedScriptsRoot = "Assets/Scripts";
 
-        public static SyncPlan BuildPlan(string sourceDir, string targetDir)
+        private static readonly HashSet<string> AlwaysKeptExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".cs", ".asmdef", ".asmref", ".dll", ".rsp"
+        };
+
+        private static readonly string[] ImageExtensions = { ".png", ".tga", ".bmp", ".jpg", ".exr", ".hdr" };
+
+        /// <param name="roots">Assets needed; only files they reach are copied (scripts always). Null copies everything.</param>
+        public static SyncPlan BuildPlan(string sourceDir, string targetDir, IReadOnlyCollection<string> roots = null)
         {
             if (string.IsNullOrEmpty(sourceDir)) throw new ArgumentException("Source directory is required", nameof(sourceDir));
             if (string.IsNullOrEmpty(targetDir)) throw new ArgumentException("Target directory is required", nameof(targetDir));
 
             var plan = new SyncPlan();
             var operations = plan.Operations;
-
-            var allDirectories = Directory.GetDirectories(sourceDir, "*", SearchOption.AllDirectories);
-            foreach (var dirPath in allDirectories)
-            {
-                var relativeDir = UnityPathUtils.GetRelativePath(sourceDir, dirPath);
-                var targetDirPath = Path.Combine(targetDir, relativeDir);
-                plan.DirectoriesToCreate.Add(targetDirPath);
-            }
+            foreach (var dirPath in Directory.GetDirectories(sourceDir, "*", SearchOption.AllDirectories))
+                plan.DirectoriesToCreate.Add(Path.Combine(targetDir, UnityPathUtils.GetRelativePath(sourceDir, dirPath)));
 
             var allFiles = Directory.GetFiles(sourceDir, "*", SearchOption.AllDirectories);
+            // Meta path -> GUID (null if unreadable), so each ripped meta is parsed at most once.
+            var metaGuids = new Dictionary<string, string>();
 
-            var existingShaderNames = ShaderUtils.GetExistingShaderNames();
-            var existingAssemblyNames = AssemblyUtils.GetExistingAssemblyNames();
+            var keptShaderGuids = ShaderUtils.GetExistingShaderGuids();
             var skipFolders = new HashSet<string>();
-            var skippedAssemblyInfo = new List<(string assemblyName, string folderPath, SkipReason reason)>();
+            var assemblySkips = IdentifyAssemblyConflicts(plan, sourceDir, allFiles, AssemblyUtils.GetExistingAssemblyNames(), skipFolders);
 
-            IdentifyAssemblyConflicts(plan, allFiles, existingAssemblyNames, skipFolders, skippedAssemblyInfo);
+            var referenced = roots != null && roots.Count > 0 ? FindReferencedFiles(sourceDir, allFiles, roots, metaGuids) : null;
 
-            // Loose game scripts (the game's predefined Assembly-CSharp, which AssetRipper emits
-            // without an asmdef, so IdentifyAssemblyConflicts misses them) still need deduping
-            // against the whole project, packages included. Resolve each stub to a real MonoScript
-            // anywhere in the project, skip re-importing it, and remap references to the real GUID,
-            // so base types that live in a package (com.divinedragon.gamecode) aren't duplicated here.
+            // Loose game scripts (no asmdef, so IdentifyAssemblyConflicts misses them) are deduped against the whole project.
             var looseStubSkips = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var mapping in ScriptUtils.CreateStubToRealGuidMappings(sourceDir))
             {
@@ -62,189 +62,205 @@ namespace DivineDragon
                 looseStubSkips.Add(mapping.StubPath + ".meta");
             }
 
-            var relocationOverrides = BuildPrivateDependencyOverrides(sourceDir, allFiles, skipFolders);
-            RegisterRelocatedDirectories(plan, relocationOverrides, targetDir);
-
-            var existingTargetFiles = Directory.Exists(targetDir)
-                ? new HashSet<string>(Directory.EnumerateFiles(targetDir, "*", SearchOption.AllDirectories), StringComparer.OrdinalIgnoreCase)
-                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var relocationOverrides = BuildPrivateDependencyOverrides(sourceDir, allFiles, skipFolders, metaGuids);
+            foreach (var relocated in relocationOverrides.Values)
+            {
+                var directory = Path.GetDirectoryName(relocated);
+                if (!string.IsNullOrEmpty(directory))
+                    plan.DirectoriesToCreate.Add(Path.Combine(targetDir, directory));
+            }
 
             foreach (var filePath in allFiles)
             {
-                if (skipFolders.Any(skipFolder => AssemblyUtils.IsPathInFolder(filePath, skipFolder)))
-                    continue;
-
-                if (looseStubSkips.Contains(filePath))
+                if (IsInSkippedFolder(filePath, skipFolders) || looseStubSkips.Contains(filePath))
                     continue;
 
                 bool isMetaFile = MetaFileParser.IsMetaFile(filePath);
-                var relativeFile = NormalizeRelativePath(UnityPathUtils.GetRelativePath(sourceDir, filePath));
-                if (relocationOverrides.TryGetValue(relativeFile, out var relocatedRelative))
-                {
-                    relativeFile = relocatedRelative;
-                }
-                string targetFilePath = Path.Combine(targetDir, relativeFile);
-                string unityRelativeTarget = UnityPathUtils.FromAbsolute(targetFilePath, targetDir);
-
-                if (ShouldSkipShader(existingShaderNames, filePath, isMetaFile))
+                if (referenced != null && !referenced.Contains(StripMeta(Path.GetFullPath(filePath))))
                 {
                     if (!isMetaFile)
-                    {
-                        operations.Skips.Add(new SkipAssetOperation
-                        {
-                            UnityPath = unityRelativeTarget,
-                            Reason = SkipReason.DuplicateShader
-                        });
-                    }
+                        operations.Skips.Add(Skip(UnityPathUtils.FromAbsolute(filePath, sourceDir), SkipReason.NotReferenced));
                     continue;
                 }
 
-                if (isMetaFile)
+                var relativeFile = NormalizeRelativePath(UnityPathUtils.GetRelativePath(sourceDir, filePath));
+                if (relocationOverrides.TryGetValue(relativeFile, out var relocatedRelative))
+                    relativeFile = relocatedRelative;
+                string targetFilePath = Path.Combine(targetDir, relativeFile);
+                string unityPath = UnityPathUtils.FromAbsolute(targetFilePath, targetDir);
+
+                SkipReason? skip = ShouldSkipShader(keptShaderGuids, filePath, isMetaFile, plan.ShaderGuidRemaps, metaGuids) ? SkipReason.DuplicateShader
+                    : TargetExists(targetFilePath) ? SkipReason.AlreadyExists
+                    : (SkipReason?)null;
+                if (skip.HasValue)
                 {
-                    PlanMetaCopy(operations, filePath, targetFilePath, unityRelativeTarget, existingTargetFiles);
+                    if (!isMetaFile)
+                        operations.Skips.Add(Skip(unityPath, skip.Value));
+                    continue;
                 }
-                else
+
+                operations.Copies.Add(new CopyAssetOperation
                 {
-                    PlanAssetCopy(operations, filePath, targetFilePath, unityRelativeTarget, existingTargetFiles);
-                }
+                    SourcePath = filePath,
+                    TargetPath = targetFilePath,
+                    UnityPath = unityPath,
+                    IsNew = true,
+                    Kind = isMetaFile ? FileType.Meta : FileType.Asset
+                });
             }
 
-            RecordAssemblySkips(plan, sourceDir, skippedAssemblyInfo);
-
+            operations.Skips.AddRange(assemblySkips);
             return plan;
         }
 
-        private static Dictionary<string, string> BuildPrivateDependencyOverrides(
-            string sourceDir,
-            IEnumerable<string> allFiles,
-            HashSet<string> skipFolders)
-        {
-            var overrides = new Dictionary<string, string>();
-            if (allFiles == null)
-                return overrides;
+        private static SkipAssetOperation Skip(string unityPath, SkipReason reason, string details = null)
+            => new SkipAssetOperation { UnityPath = unityPath, Reason = reason, Details = details };
 
+        private static string StripMeta(string path) => MetaFileParser.IsMetaFile(path) ? path.Substring(0, path.Length - ".meta".Length) : path;
+
+        private static string MetaGuid(Dictionary<string, string> metaGuids, string metaPath)
+        {
+            if (!metaGuids.TryGetValue(metaPath, out var guid))
+                metaGuids[metaPath] = guid = MetaFileParser.TryGetGuid(metaPath, out var parsed) ? parsed : null;
+            return guid;
+        }
+
+        /// <summary>Files reachable from <paramref name="roots"/> plus their folders. Null if a root is missing, so everything is copied.</summary>
+        private static HashSet<string> FindReferencedFiles(string sourceDir, string[] allFiles, IReadOnlyCollection<string> roots, Dictionary<string, string> metaGuids)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var byGuid = new Dictionary<string, string>(StringComparer.Ordinal);
+            var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string file in allFiles)
+            {
+                string full = Path.GetFullPath(file);
+                if (!MetaFileParser.IsMetaFile(full))
+                    existing.Add(full);
+                else if (MetaGuid(metaGuids, file) is string guid)
+                    byGuid[guid] = StripMeta(full);
+            }
+
+            var queue = new Queue<string>();
+            foreach (string root in roots)
+            {
+                string found = FindRoot(sourceDir, root, existing);
+                if (found == null)
+                {
+                    Debug.LogWarning($"[GUID Sync] {root} is not in the export; copying everything instead of only what it references.");
+                    return null;
+                }
+                queue.Enqueue(found);
+            }
+
+            var reached = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (queue.Count > 0)
+            {
+                string file = queue.Dequeue();
+                if (!reached.Add(file) || !UnityFileUtils.ShouldScanForReferences(file))
+                    continue;
+                string content;
+                try { content = File.ReadAllText(file); }
+                catch (IOException) { continue; }
+                foreach (var (_, guid) in GuidText.Find(content))
+                {
+                    if (byGuid.TryGetValue(guid, out string target) && !reached.Contains(target))
+                        queue.Enqueue(target);
+                }
+            }
+
+            reached.UnionWith(existing.Where(file => AlwaysKeptExtensions.Contains(Path.GetExtension(file))));
+
+            string rootDir = Path.GetFullPath(sourceDir).TrimEnd('\\', '/');
+            foreach (string file in reached.ToList())
+            {
+                for (string dir = Path.GetDirectoryName(file); dir != null && dir.Length > rootDir.Length && reached.Add(dir); dir = Path.GetDirectoryName(dir))
+                {
+                }
+            }
+
+            int kept = reached.Count(existing.Contains);
+            Debug.Log($"[GUID Sync] Keeping {kept} of {existing.Count} exported files, the ones {roots.Count} requested asset(s) reference ({watch.ElapsedMilliseconds}ms)");
+            return reached;
+        }
+
+        // AssetRipper keeps the catalog's paths but not always the extension (clips listed as .fbx come out as .anim).
+        private static string FindRoot(string sourceDir, string projectPath, HashSet<string> existing)
+        {
+            string relative = projectPath.Replace('\\', '/');
+            if (relative.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase))
+                relative = relative.Substring("Assets/".Length);
+            string full = Path.GetFullPath(Path.Combine(sourceDir, relative));
+            if (existing.Contains(full))
+                return full;
+            string directory = Path.GetDirectoryName(full);
+            string stem = Path.GetFileNameWithoutExtension(full);
+            if (directory == null || !Directory.Exists(directory))
+                return null;
+            return Directory.GetFiles(directory, stem + ".*")
+                .Select(Path.GetFullPath)
+                .FirstOrDefault(candidate => existing.Contains(candidate)
+                    && string.Equals(Path.GetFileNameWithoutExtension(candidate), stem, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>Moves non-shared dependencies of shared assets into a "&lt;shared asset&gt;_Resources" folder. Returns source -> relocated path.</summary>
+        private static Dictionary<string, string> BuildPrivateDependencyOverrides(string sourceDir, string[] allFiles, HashSet<string> skipFolders, Dictionary<string, string> metaGuids)
+        {
             var guidToUnityPath = new Dictionary<string, string>();
             var unityToRelative = new Dictionary<string, string>();
             var unityMetaToRelative = new Dictionary<string, string>();
-            var unityToAbsolute = new Dictionary<string, string>();
             var assetFiles = new List<(string filePath, string unityPath)>();
-
             foreach (var file in allFiles)
             {
-                if (string.IsNullOrEmpty(file))
-                    continue;
-
                 if (IsInSkippedFolder(file, skipFolders))
                     continue;
 
                 var unityPath = UnityPathUtils.FromAbsolute(file, sourceDir);
                 var relativePath = NormalizeRelativePath(UnityPathUtils.GetRelativePath(sourceDir, file));
-
                 if (MetaFileParser.IsMetaFile(file))
                 {
                     unityMetaToRelative[unityPath] = relativePath;
-
-                    if (MetaFileParser.TryGetGuid(file, out var guid))
-                    {
-                        var assetFile = file.Substring(0, file.Length - 5);
-                        if (File.Exists(assetFile))
-                        {
-                            var assetUnity = UnityPathUtils.FromAbsolute(assetFile, sourceDir);
-                            guidToUnityPath[guid] = assetUnity;
-                        }
-                    }
+                    var guid = MetaGuid(metaGuids, file);
+                    var assetFile = file.Substring(0, file.Length - 5);
+                    if (guid != null && File.Exists(assetFile))
+                        guidToUnityPath[guid] = UnityPathUtils.FromAbsolute(assetFile, sourceDir);
                 }
                 else
                 {
                     unityToRelative[unityPath] = relativePath;
-                    unityToAbsolute[unityPath] = file;
                     assetFiles.Add((file, unityPath));
                 }
             }
 
-            var dependencyGraph = new Dictionary<string, HashSet<string>>();
-
-            var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount };
-            var partials = new ConcurrentBag<Dictionary<string, HashSet<string>>>();
-
-            Parallel.ForEach(
-                assetFiles,
-                parallelOptions,
-                () => new Dictionary<string, HashSet<string>>(),
-                (tuple, _, local) =>
-                {
-                    var (filePath, unityPath) = tuple;
-                    if (IsInSkippedFolder(filePath, skipFolders))
-                        return local;
-
-                    if (!UnityFileUtils.IsUnityYamlFile(filePath))
-                        return local;
-
-                    string content;
-                    try { content = File.ReadAllText(filePath); }
-                    catch { return local; }
-
-                    if (string.IsNullOrEmpty(content))
-                        return local;
-
-                    if (content.IndexOf("guid:", StringComparison.Ordinal) < 0)
-                        return local;
-
-                    foreach (Match match in GuidReferenceRegex.Matches(content))
-                    {
-                        if (!match.Success || match.Groups.Count < 2)
-                            continue;
-
-                        var referencedGuid = match.Groups[1].Value;
-                        if (!guidToUnityPath.TryGetValue(referencedGuid, out var dependencyUnityPath))
-                            continue;
-
-                        if (string.Equals(dependencyUnityPath, unityPath))
-                            continue;
-
-                        if (!local.TryGetValue(unityPath, out var set))
-                        {
-                            set = new HashSet<string>();
-                            local[unityPath] = set;
-                        }
-
-                        set.Add(dependencyUnityPath);
-                    }
-
-                    return local;
-                },
-                local => partials.Add(local));
-
-            foreach (var partial in partials)
+            // Asset -> the other assets it references.
+            var dependencyGraph = new ConcurrentDictionary<string, HashSet<string>>();
+            Parallel.ForEach(assetFiles, new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, tuple =>
             {
-                foreach (var kvp in partial)
-                {
-                    if (!dependencyGraph.TryGetValue(kvp.Key, out var combined))
-                    {
-                        combined = new HashSet<string>();
-                        dependencyGraph[kvp.Key] = combined;
-                    }
-                    combined.UnionWith(kvp.Value);
-                }
-            }
+                var (filePath, unityPath) = tuple;
+                if (!UnityFileUtils.IsUnityYamlFile(filePath))
+                    return;
+                string content;
+                try { content = File.ReadAllText(filePath); }
+                catch { return; }
 
+                HashSet<string> set = null;
+                foreach (var (_, referencedGuid) in GuidText.Find(content))
+                {
+                    if (!guidToUnityPath.TryGetValue(referencedGuid, out var dependencyUnityPath) || dependencyUnityPath == unityPath)
+                        continue;
+                    if (set == null)
+                        dependencyGraph[unityPath] = set = new HashSet<string>();
+                    set.Add(dependencyUnityPath);
+                }
+            });
+
+            var overrides = new Dictionary<string, string>();
             var visitedShare = new HashSet<string>();
             var queuedPrivate = new HashSet<string>();
             var queue = new Queue<(string assetUnity, string baseFolder)>();
-
             foreach (var assetUnity in unityToRelative.Keys)
             {
-                if (!IsShareUnityPath(assetUnity))
-                    continue;
-
-                var baseFolder = GetDependencyBucket(assetUnity);
-                if (string.IsNullOrEmpty(baseFolder))
-                    continue;
-
-                if (visitedShare.Add(assetUnity))
-                {
-                    queue.Enqueue((assetUnity, baseFolder));
-                }
+                if (IsShareUnityPath(assetUnity) && visitedShare.Add(assetUnity))
+                    queue.Enqueue((assetUnity, GetDependencyBucket(assetUnity)));
             }
 
             while (queue.Count > 0)
@@ -257,359 +273,128 @@ namespace DivineDragon
                 {
                     if (IsShareUnityPath(dependencyUnity))
                     {
-                        var shareBase = GetDependencyBucket(dependencyUnity);
-                        if (!string.IsNullOrEmpty(shareBase) && visitedShare.Add(dependencyUnity))
-                        {
-                            queue.Enqueue((dependencyUnity, shareBase));
-                        }
+                        if (visitedShare.Add(dependencyUnity))
+                            queue.Enqueue((dependencyUnity, GetDependencyBucket(dependencyUnity)));
                         continue;
                     }
 
-                    if (!unityToRelative.TryGetValue(dependencyUnity, out var dependencyRelative))
+                    // Shared scripts stay where they are.
+                    var normalizedDependency = UnityPathUtils.NormalizeAssetPath(dependencyUnity);
+                    if (!unityToRelative.TryGetValue(dependencyUnity, out var dependencyRelative)
+                        || normalizedDependency == SharedScriptsRoot || normalizedDependency.StartsWith(SharedScriptsRoot + "/")
+                        || !normalizedDependency.StartsWith("Assets/") || normalizedDependency.Length <= 7)
                         continue;
 
-                    if (unityToAbsolute.TryGetValue(dependencyUnity, out var dependencyAbsolute) && IsInSkippedFolder(dependencyAbsolute, skipFolders))
+                    var relocatedUnity = UnityPathUtils.NormalizeAssetPath($"{baseFolder}/{normalizedDependency.Substring(7)}");
+                    if (relocatedUnity == dependencyUnity)
                         continue;
+                    var relocatedRelative = NormalizeRelativePath(relocatedUnity.Substring(7));
 
-                    var relocatedUnity = ComputeRelocatedUnityPath(baseFolder, dependencyUnity);
-                    relocatedUnity = ApplySpecialRelocations(dependencyUnity, relocatedUnity);
-                    if (string.IsNullOrEmpty(relocatedUnity) || string.Equals(relocatedUnity, dependencyUnity))
+                    // The first shared asset to reach a dependency keeps it.
+                    if (!TryClaim(overrides, dependencyRelative, relocatedRelative))
                         continue;
-
-                    var relocatedRelative = UnityToRelativePath(relocatedUnity);
-                    if (string.IsNullOrEmpty(relocatedRelative))
+                    if (unityMetaToRelative.TryGetValue(dependencyUnity + ".meta", out var dependencyMetaRelative)
+                        && !TryClaim(overrides, dependencyMetaRelative, relocatedRelative + ".meta"))
                         continue;
-
-                    if (!overrides.TryGetValue(dependencyRelative, out var existingRelative))
-                    {
-                        overrides[dependencyRelative] = relocatedRelative;
-                    }
-                    else if (!PathEquals(existingRelative, relocatedRelative))
-                    {
-                        continue;
-                    }
-
-                    if (unityMetaToRelative.TryGetValue(dependencyUnity + ".meta", out var dependencyMetaRelative))
-                    {
-                        var relocatedMetaRelative = relocatedRelative + ".meta";
-                        if (!overrides.TryGetValue(dependencyMetaRelative, out var existingMetaRelative))
-                        {
-                            overrides[dependencyMetaRelative] = relocatedMetaRelative;
-                        }
-                        else if (!PathEquals(existingMetaRelative, relocatedMetaRelative))
-                        {
-                            continue;
-                        }
-                    }
 
                     if (queuedPrivate.Add(dependencyUnity))
-                    {
                         queue.Enqueue((dependencyUnity, baseFolder));
-                    }
                 }
             }
 
             return overrides;
         }
 
-        private static void RegisterRelocatedDirectories(SyncPlan plan, Dictionary<string, string> overrides, string targetDir)
+        private static bool TryClaim(Dictionary<string, string> overrides, string relative, string relocated)
         {
-            if (overrides == null || overrides.Count == 0)
-            {
-                return;
-            }
-
-            foreach (var relocated in overrides.Values)
-            {
-                if (string.IsNullOrEmpty(relocated))
-                {
-                    continue;
-                }
-
-                var directory = Path.GetDirectoryName(relocated);
-                if (string.IsNullOrEmpty(directory))
-                {
-                    continue;
-                }
-
-                var absolute = Path.Combine(targetDir, directory);
-                plan.DirectoriesToCreate.Add(absolute);
-            }
+            if (overrides.TryGetValue(relative, out var existing))
+                return existing == relocated;
+            overrides[relative] = relocated;
+            return true;
         }
 
-        private static string ComputeRelocatedUnityPath(string baseFolderUnity, string dependencyUnityPath)
-        {
-            if (string.IsNullOrEmpty(baseFolderUnity))
-                return dependencyUnityPath;
-
-            var normalizedBase = UnityPathUtils.NormalizeAssetPath(baseFolderUnity);
-            if (!normalizedBase.StartsWith("Assets/"))
-                return dependencyUnityPath;
-
-            var normalizedDependency = UnityPathUtils.NormalizeAssetPath(dependencyUnityPath);
-            if (!normalizedDependency.StartsWith("Assets/") || normalizedDependency.Length <= 7)
-                return dependencyUnityPath;
-
-            var relativeToAssets = normalizedDependency.Substring(7);
-            var relocated = $"{normalizedBase}/{relativeToAssets}";
-            return UnityPathUtils.NormalizeAssetPath(relocated);
-        }
-
-        private static string ApplySpecialRelocations(string dependencyUnityPath, string computedRelocatedUnity)
-        {
-            if (string.IsNullOrEmpty(dependencyUnityPath))
-            {
-                return computedRelocatedUnity;
-            }
-
-            var normalizedDependency = UnityPathUtils.NormalizeAssetPath(dependencyUnityPath);
-
-            if (IsScriptsPath(normalizedDependency))
-            {
-                return normalizedDependency;
-            }
-
-            // More in the future?
-
-            return computedRelocatedUnity;
-        }
-
-        private static bool IsScriptsPath(string unityPath)
-        {
-            if (string.IsNullOrEmpty(unityPath))
-            {
-                return false;
-            }
-
-            if (string.Equals(unityPath, SharedScriptsRoot))
-            {
-                return true;
-            }
-
-            if (unityPath.StartsWith(SharedScriptsRoot + "/"))
-            {
-                return true;
-            }
-
-            return false;
-        }
-
+        // "Assets/Share/Foo/Bar.prefab" -> "Assets/Share/Foo/Bar_Resources".
         private static string GetDependencyBucket(string unityPath)
         {
-            if (string.IsNullOrEmpty(unityPath))
-                return null;
-
             var normalized = UnityPathUtils.NormalizeAssetPath(unityPath);
-            if (!normalized.StartsWith("Assets/"))
-                return null;
-
-            var lastSlash = normalized.LastIndexOf('/');
             var lastDot = normalized.LastIndexOf('.');
-
-            if (lastDot > lastSlash)
-            {
+            if (lastDot > normalized.LastIndexOf('/'))
                 normalized = normalized.Substring(0, lastDot);
-            }
-
-            if (!normalized.EndsWith(PrivateFolderSuffix))
-            {
-                normalized = string.Concat(normalized, PrivateFolderSuffix);
-            }
-
-            return normalized;
+            return normalized.EndsWith(PrivateFolderSuffix) ? normalized : normalized + PrivateFolderSuffix;
         }
 
-        private static bool IsShareUnityPath(string unityPath)
-        {
-            return !string.IsNullOrEmpty(unityPath) && unityPath.StartsWith("Assets/Share/");
-        }
-
-        private static string UnityToRelativePath(string unityPath)
-        {
-            if (string.IsNullOrEmpty(unityPath))
-            {
-                return unityPath;
-            }
-
-            var normalized = UnityPathUtils.NormalizeAssetPath(unityPath);
-            if (string.Equals(normalized, "Assets"))
-            {
-                return string.Empty;
-            }
-
-            if (normalized.StartsWith("Assets/") && normalized.Length > 7)
-            {
-                var trimmed = normalized.Substring(7);
-                return NormalizeRelativePath(trimmed);
-            }
-
-            return NormalizeRelativePath(normalized);
-        }
+        private static bool IsShareUnityPath(string unityPath) => unityPath.StartsWith("Assets/Share/");
 
         private static string NormalizeRelativePath(string path)
-        {
-            if (string.IsNullOrEmpty(path))
-            {
-                return path;
-            }
-
-            var normalized = path.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
-            return normalized.TrimStart(Path.DirectorySeparatorChar);
-        }
-
-        private static bool PathEquals(string left, string right)
-        {
-            return string.Equals(NormalizeRelativePath(left), NormalizeRelativePath(right));
-        }
+            => path.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
 
         private static bool IsInSkippedFolder(string path, HashSet<string> skipFolders)
+            => skipFolders.Any(folder => AssemblyUtils.IsPathInFolder(path, folder));
+
+        /// <summary>Skips the folders of ripped assemblies the project already has, or that have no name.</summary>
+        private static List<SkipAssetOperation> IdentifyAssemblyConflicts(SyncPlan plan, string sourceDir, string[] allFiles,
+            HashSet<string> existingAssemblyNames, HashSet<string> skipFolders)
         {
-            if (skipFolders == null || skipFolders.Count == 0 || string.IsNullOrEmpty(path))
-                return false;
-
-            foreach (var folder in skipFolders)
+            var skips = new List<SkipAssetOperation>();
+            foreach (var filePath in allFiles.Where(AssemblyUtils.IsAssemblyDefinitionFile))
             {
-                if (AssemblyUtils.IsPathInFolder(path, folder))
-                    return true;
-            }
-
-            return false;
-        }
-
-        private static void IdentifyAssemblyConflicts(
-            SyncPlan plan,
-            IEnumerable<string> allFiles,
-            HashSet<string> existingAssemblyNames,
-            HashSet<string> skipFolders,
-            List<(string assemblyName, string folderPath, SkipReason reason)> skippedAssemblyInfo)
-        {
-            foreach (var filePath in allFiles)
-            {
-                if (!AssemblyUtils.IsAssemblyDefinitionFile(filePath))
+                string assemblyName = AssemblyUtils.ExtractAssemblyName(filePath);
+                bool invalid = string.IsNullOrEmpty(assemblyName);
+                if (!invalid && !existingAssemblyNames.Contains(assemblyName))
                     continue;
 
-                string assemblyName = AssemblyUtils.ExtractAssemblyName(filePath);
-
-                if (string.IsNullOrEmpty(assemblyName))
-                {
-                    string assemblyFolder = AssemblyUtils.GetAssemblyFolder(filePath);
-                    skipFolders.Add(assemblyFolder);
-                    skippedAssemblyInfo.Add(("Invalid/Empty Assembly", assemblyFolder, SkipReason.InvalidAssembly));
-                }
-                else if (existingAssemblyNames.Contains(assemblyName))
-                {
-                    string assemblyFolder = AssemblyUtils.GetAssemblyFolder(filePath);
-                    var mappings = ScriptUtils.CreateStubToRealGuidMappings(assemblyFolder);
-                    plan.StubScriptMappings.AddRange(mappings);
-
-                    skipFolders.Add(assemblyFolder);
-                    skippedAssemblyInfo.Add((assemblyName, assemblyFolder, SkipReason.DuplicateAssembly));
-                }
+                string assemblyFolder = AssemblyUtils.GetAssemblyFolder(filePath);
+                if (!invalid)
+                    plan.StubScriptMappings.AddRange(ScriptUtils.CreateStubToRealGuidMappings(assemblyFolder));
+                skipFolders.Add(assemblyFolder);
+                skips.Add(Skip(UnityPathUtils.NormalizeAssetPath(UnityPathUtils.GetRelativePath(sourceDir, assemblyFolder)),
+                    invalid ? SkipReason.InvalidAssembly : SkipReason.DuplicateAssembly,
+                    invalid ? "Invalid/Empty Assembly" : assemblyName));
             }
+            return skips;
         }
 
-        private static bool ShouldSkipShader(HashSet<string> existingShaderNames, string filePath, bool isMetaFile)
+        /// <summary>Skips a ripped shader when one with the same name is already kept, remapping its GUID.</summary>
+        private static bool ShouldSkipShader(Dictionary<string, string> keptShaderGuids, string filePath, bool isMetaFile,
+            Dictionary<string, string> guidRemaps, Dictionary<string, string> metaGuids)
         {
-            if (isMetaFile)
-            {
-                string baseFile = filePath.Substring(0, filePath.Length - 5);
-                if (ShaderUtils.IsShaderFile(baseFile))
-                {
-                    string shaderName = ShaderUtils.ExtractShaderName(baseFile);
-                    if (!string.IsNullOrEmpty(shaderName) && existingShaderNames.Contains(shaderName))
-                    {
-                        return true;
-                    }
-                }
-
+            string shaderFile = isMetaFile ? filePath.Substring(0, filePath.Length - 5) : filePath;
+            if (!ShaderUtils.IsShaderFile(shaderFile))
                 return false;
-            }
-
-            if (!ShaderUtils.IsShaderFile(filePath))
-            {
-                return false;
-            }
-
-            var shader = ShaderUtils.ExtractShaderName(filePath);
+            var shader = ShaderUtils.ExtractShaderName(shaderFile);
             if (string.IsNullOrEmpty(shader))
+                return false;
+
+            var rippedGuid = MetaGuid(metaGuids, shaderFile + ".meta");
+            if (!keptShaderGuids.TryGetValue(shader, out var keptGuid))
             {
+                // First copy of this shader: keep it, and send later duplicates in this rip to it.
+                keptShaderGuids[shader] = rippedGuid;
                 return false;
             }
 
-            if (existingShaderNames.Contains(shader))
-            {
+            // This is the copy being kept (its .shader or its .meta).
+            if (!string.IsNullOrEmpty(rippedGuid) && string.Equals(rippedGuid, keptGuid, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (!string.IsNullOrEmpty(rippedGuid) && !string.IsNullOrEmpty(keptGuid))
+                guidRemaps[rippedGuid] = keptGuid;
+            return true;
+        }
+
+        /// <summary>True if the target is already in the project, possibly under another image format.</summary>
+        private static bool TargetExists(string targetPath)
+        {
+            if (File.Exists(targetPath))
                 return true;
-            }
 
-            existingShaderNames.Add(shader);
-            return false;
-        }
+            bool isMeta = targetPath.EndsWith(".meta", StringComparison.OrdinalIgnoreCase);
+            string assetPath = isMeta ? targetPath.Substring(0, targetPath.Length - 5) : targetPath;
+            string extension = Path.GetExtension(assetPath);
+            if (!ImageExtensions.Any(e => string.Equals(e, extension, StringComparison.OrdinalIgnoreCase)))
+                return false;
 
-        private static void PlanAssetCopy(
-            SyncOperations operations,
-            string sourcePath,
-            string targetPath,
-            string unityPath,
-            HashSet<string> existingTargetFiles)
-        {
-            if (existingTargetFiles.Contains(targetPath))
-            {
-                operations.Skips.Add(new SkipAssetOperation
-                {
-                    UnityPath = unityPath,
-                    Reason = SkipReason.AlreadyExists
-                });
-                return;
-            }
-
-            operations.Copies.Add(new CopyAssetOperation
-            {
-                SourcePath = sourcePath,
-                TargetPath = targetPath,
-                UnityPath = unityPath,
-                IsNew = true,
-                Kind = FileType.Asset
-            });
-        }
-
-        private static void PlanMetaCopy(
-            SyncOperations operations,
-            string sourcePath,
-            string targetPath,
-            string unityPath,
-            HashSet<string> existingTargetFiles)
-        {
-            if (existingTargetFiles.Contains(targetPath))
-            {
-                return;
-            }
-
-            operations.Copies.Add(new CopyAssetOperation
-            {
-                SourcePath = sourcePath,
-                TargetPath = targetPath,
-                UnityPath = unityPath,
-                IsNew = true,
-                Kind = FileType.Meta
-            });
-        }
-
-        private static void RecordAssemblySkips(
-            SyncPlan plan,
-            string sourceDir,
-            List<(string assemblyName, string folderPath, SkipReason reason)> skippedAssemblyInfo)
-        {
-            foreach (var (assemblyName, folderPath, reason) in skippedAssemblyInfo)
-            {
-                var relativeFolder = UnityPathUtils.GetRelativePath(sourceDir, folderPath);
-                string unityRelativePath = UnityPathUtils.NormalizeAssetPath(relativeFolder);
-                plan.Operations.Skips.Add(new SkipAssetOperation
-                {
-                    UnityPath = unityRelativePath,
-                    Reason = reason,
-                    Details = assemblyName
-                });
-            }
+            string stem = assetPath.Substring(0, assetPath.Length - extension.Length);
+            return ImageExtensions.Any(other => File.Exists(stem + other + (isMeta ? ".meta" : "")));
         }
     }
 }

@@ -3,7 +3,8 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
+using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
 using Stopwatch = System.Diagnostics.Stopwatch;
@@ -12,124 +13,92 @@ namespace DivineDragon
 {
     public static class SyncOperationRunner
     {
-        private static readonly Regex GuidRegex = new Regex(@"guid:\s*([a-f0-9]{32})", RegexOptions.Compiled);
-
         public static void Run(
             string targetDir,
             string sourceDir,
             SyncOperations operations,
             IEnumerable<string> directoriesToCreate,
-            IEnumerable<ScriptUtils.ScriptMapping> stubMappings)
+            IEnumerable<ScriptUtils.ScriptMapping> stubMappings,
+            IDictionary<string, string> shaderGuidRemaps = null,
+            bool uncompressedTextures = false,
+            bool scanOrphanReferences = false,
+            bool noMipmaps = false)
         {
             if (operations == null) throw new ArgumentNullException(nameof(operations));
             if (string.IsNullOrEmpty(targetDir)) throw new ArgumentException("Target directory is required", nameof(targetDir));
             if (string.IsNullOrEmpty(sourceDir)) throw new ArgumentException("Source directory is required", nameof(sourceDir));
 
             var timing = operations.Timing;
-
-            // Directory creation
-            var dirStopwatch = Stopwatch.StartNew();
-            var createdDirectories = EnsureDirectories(directoriesToCreate);
-            dirStopwatch.Stop();
-            Debug.Log($"[GUID Sync] Directory creation took: {dirStopwatch.ElapsedMilliseconds}ms");
-            timing.DirectoryCreateMs = dirStopwatch.ElapsedMilliseconds;
-
-            // File copying
-            var copyStopwatch = Stopwatch.StartNew();
-            ExecuteCopies(operations.Copies);
-            copyStopwatch.Stop();
-            Debug.Log($"[GUID Sync] File copying took: {copyStopwatch.ElapsedMilliseconds}ms ({operations.Copies.Count} files)");
-            timing.CopyMs = copyStopwatch.ElapsedMilliseconds;
-
-            // Decode AssetRipper's \uXXXX escapes in double-quoted YAML scalars to raw UTF-8.
-            // Must run before the GUID synchronizer's read/write/regex pass so the in-memory
-            // string and the file on disk stay byte-aligned with what the synchronizer expects.
-            var normalizeStopwatch = Stopwatch.StartNew();
-            int normalizedFiles = NormalizeYamlEscapes(operations.Copies);
-            normalizeStopwatch.Stop();
-            Debug.Log($"[GUID Sync] YAML string normalization took: {normalizeStopwatch.ElapsedMilliseconds}ms ({normalizedFiles} files modified)");
-
-            var scriptStopwatch = Stopwatch.StartNew();
-            var scriptRemaps = ApplyScriptRemapsInPlace(sourceDir, targetDir, operations.Copies, stubMappings);
-            if (scriptRemaps.Count > 0)
-            {
-                operations.ScriptRemaps.AddRange(scriptRemaps);
-            }
-            scriptStopwatch.Stop();
-            Debug.Log($"[GUID Sync] Script remapping took: {scriptStopwatch.ElapsedMilliseconds}ms ({scriptRemaps.Count} remaps)");
-            timing.ScriptRemapMs = scriptStopwatch.ElapsedMilliseconds;
-
-            var guidStopwatch = Stopwatch.StartNew();
-            var synchronizer = new GuidSynchronizer(targetDir, sourceDir);
-            synchronizer.Synchronize(operations);
-            guidStopwatch.Stop();
-            Debug.Log($"[GUID Sync] Total GUID sync took: {guidStopwatch.ElapsedMilliseconds}ms");
-            timing.GuidTotalMs = guidStopwatch.ElapsedMilliseconds;
-            // Legacy fields kept populated for the report window: total goes to Apply, Analyze is now a no-op.
-            timing.GuidAnalyzeMs = 0;
-            timing.GuidApplyMs = guidStopwatch.ElapsedMilliseconds;
-
-            // Cleanup
-            var cleanupStopwatch = Stopwatch.StartNew();
-            CleanupEmptyDirectories(createdDirectories);
-            cleanupStopwatch.Stop();
-            Debug.Log($"[GUID Sync] Directory cleanup took: {cleanupStopwatch.ElapsedMilliseconds}ms");
-            timing.CleanupMs = cleanupStopwatch.ElapsedMilliseconds;
-        }
-
-        private static HashSet<string> EnsureDirectories(IEnumerable<string> directories)
-        {
-            var created = new HashSet<string>();
-
-            if (directories == null)
-            {
-                return created;
-            }
-
-            foreach (var dir in directories)
+            var stopwatch = Stopwatch.StartNew();
+            var createdDirectories = new HashSet<string>();
+            foreach (var dir in directoriesToCreate ?? Enumerable.Empty<string>())
             {
                 if (string.IsNullOrEmpty(dir))
-                {
                     continue;
-                }
-
                 var normalized = Path.GetFullPath(dir);
                 if (!Directory.Exists(normalized))
-                {
-                    Directory.CreateDirectory(normalized);
-                    created.Add(normalized);
-                }
-                else
-                {
-                    Directory.CreateDirectory(normalized);
-                }
+                    createdDirectories.Add(normalized);
+                Directory.CreateDirectory(normalized);
             }
+            timing.DirectoryCreateMs = stopwatch.ElapsedMilliseconds;
+            Debug.Log($"[GUID Sync] Directory creation took: {timing.DirectoryCreateMs}ms");
 
-            return created;
+            // Assets the project already has under another GUID; only reads metas.
+            stopwatch.Restart();
+            var synchronizer = new GuidSynchronizer(targetDir, sourceDir);
+            synchronizer.PrepareMappings();
+            long prepareMs = stopwatch.ElapsedMilliseconds;
+
+            // Copy, fixing up text files in memory. \uXXXX unescaping goes first: the GUID edits expect unescaped text.
+            stopwatch.Restart();
+            var edits = new CopyEdits(sourceDir, targetDir, stubMappings, shaderGuidRemaps, uncompressedTextures, noMipmaps, synchronizer);
+            ExecuteCopies(operations.Copies, edits);
+            timing.CopyMs = stopwatch.ElapsedMilliseconds;
+            operations.ScriptRemaps.AddRange(edits.ScriptRemaps);
+            Debug.Log($"[GUID Sync] Copy and fix-up took: {timing.CopyMs}ms ({operations.Copies.Count} files; " +
+                      $"{edits.Unescaped} unescaped, {edits.ScriptRemaps.Count} script remaps, {edits.ShaderFiles} pointed at existing shaders, " +
+                      $"{edits.Textures} texture import settings changed)");
+
+            stopwatch.Restart();
+            synchronizer.Finish(operations, scanOrphanReferences);
+            long guidMs = prepareMs + stopwatch.ElapsedMilliseconds;
+            Debug.Log($"[GUID Sync] GUID mapping (outside the copy) took: {guidMs}ms");
+            timing.GuidTotalMs = guidMs;
+            // The report window shows Analyze and Apply; all of it counts as Apply.
+            timing.GuidApplyMs = guidMs;
+
+            stopwatch.Restart();
+            foreach (var dir in createdDirectories.OrderByDescending(d => d.Length))
+            {
+                if (!Directory.Exists(dir) || Directory.EnumerateFileSystemEntries(dir).Any())
+                    continue;
+                try { Directory.Delete(dir); }
+                catch (Exception ex) { Debug.LogWarning($"Failed to delete empty directory {dir}: {ex.Message}"); }
+            }
+            timing.CleanupMs = stopwatch.ElapsedMilliseconds;
+            Debug.Log($"[GUID Sync] Directory cleanup took: {timing.CleanupMs}ms");
         }
 
-        private static void ExecuteCopies(IEnumerable<CopyAssetOperation> copies)
+        private static void ExecuteCopies(IList<CopyAssetOperation> copies, CopyEdits edits)
         {
-            if (copies == null)
-            {
-                return;
-            }
-
-            var copyList = copies as IList<CopyAssetOperation> ?? copies.ToList();
-            if (copyList.Count == 0)
-            {
-                return;
-            }
-
-            // File copies are independent (different paths, different bytes) so this is
-            // embarrassingly parallel. Capped at ProcessorCount to avoid trashing the disk.
-            var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount };
+            // Capped at ProcessorCount to avoid thrashing the disk.
             var failures = new ConcurrentQueue<(string source, string target, Exception ex)>();
-
-            Parallel.ForEach(copyList, parallelOptions, copy =>
+            Parallel.ForEach(copies, new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, copy =>
             {
                 try
                 {
+                    if (edits.Applies(copy))
+                    {
+                        string content = File.ReadAllText(copy.SourcePath);
+                        string updated = edits.Apply(copy, content);
+                        copy.HasNoGuidReferences = copy.Kind == FileType.Asset && !GuidText.MayContainGuids(updated);
+                        if (!ReferenceEquals(updated, content))
+                        {
+                            File.WriteAllText(copy.TargetPath, updated);
+                            return;
+                        }
+                    }
+                    // Unchanged files are copied byte for byte.
                     File.Copy(copy.SourcePath, copy.TargetPath, true);
                 }
                 catch (Exception ex)
@@ -138,146 +107,152 @@ namespace DivineDragon
                 }
             });
 
-            if (!failures.IsEmpty)
-            {
-                foreach (var (source, target, ex) in failures)
-                {
-                    Debug.LogError($"Failed to copy asset {source} -> {target}: {ex.Message}");
-                }
-                throw failures.First().ex;
-            }
+            if (failures.IsEmpty)
+                return;
+            foreach (var (source, target, ex) in failures)
+                Debug.LogError($"Failed to copy asset {source} -> {target}: {ex.Message}");
+            throw failures.First().ex;
         }
 
-        private static int NormalizeYamlEscapes(IEnumerable<CopyAssetOperation> copies)
+        /// <summary>The in-memory fix-ups applied to copied files. Thread-safe.</summary>
+        private sealed class CopyEdits
         {
-            if (copies == null)
+            private readonly string _sourceDir;
+            private readonly string _targetDir;
+            private readonly Dictionary<string, ScriptUtils.ScriptMapping> _stubScripts = new Dictionary<string, ScriptUtils.ScriptMapping>();
+            private readonly IDictionary<string, string> _shaderRemaps;
+            private readonly bool _uncompressedTextures;
+            private readonly bool _noMipmaps;
+            private readonly GuidSynchronizer _synchronizer;
+            private readonly ConcurrentBag<ScriptRemapOperation> _scriptRemaps = new ConcurrentBag<ScriptRemapOperation>();
+            private int _unescaped, _shaderFiles, _textures;
+
+            public CopyEdits(string sourceDir, string targetDir, IEnumerable<ScriptUtils.ScriptMapping> stubMappings,
+                IDictionary<string, string> shaderRemaps, bool uncompressedTextures, bool noMipmaps, GuidSynchronizer synchronizer)
             {
-                return 0;
-            }
-
-            var copyList = copies as IList<CopyAssetOperation> ?? copies.ToList();
-            if (copyList.Count == 0)
-            {
-                return 0;
-            }
-
-            int modifiedCount = 0;
-            var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount };
-
-            Parallel.ForEach(copyList, parallelOptions, copy =>
-            {
-                if (copy.Kind == FileType.Meta) return;
-                if (string.IsNullOrEmpty(copy.TargetPath) || !File.Exists(copy.TargetPath)) return;
-                if (!UnityFileUtils.ShouldScanForReferences(copy.TargetPath)) return;
-
-                if (YamlStringNormalizer.NormalizeFile(copy.TargetPath))
+                _sourceDir = sourceDir;
+                _targetDir = targetDir;
+                _shaderRemaps = shaderRemaps ?? new Dictionary<string, string>();
+                _uncompressedTextures = uncompressedTextures;
+                _noMipmaps = noMipmaps;
+                _synchronizer = synchronizer;
+                foreach (var mapping in stubMappings ?? Enumerable.Empty<ScriptUtils.ScriptMapping>())
                 {
-                    System.Threading.Interlocked.Increment(ref modifiedCount);
+                    if (!string.IsNullOrEmpty(mapping.StubGuid))
+                        _stubScripts[mapping.StubGuid] = mapping;
                 }
-            });
-
-            return modifiedCount;
-        }
-
-        private static List<ScriptRemapOperation> ApplyScriptRemapsInPlace(
-            string sourceDir,
-            string targetDir,
-            IEnumerable<CopyAssetOperation> copies,
-            IEnumerable<ScriptUtils.ScriptMapping> stubMappings)
-        {
-            var results = new List<ScriptRemapOperation>();
-            if (copies == null || stubMappings == null)
-                return results;
-
-            var guidMap = new Dictionary<string, ScriptUtils.ScriptMapping>();
-            foreach (var mapping in stubMappings)
-            {
-                if (!string.IsNullOrEmpty(mapping.StubGuid))
-                    guidMap[mapping.StubGuid] = mapping;
             }
-            if (guidMap.Count == 0)
-                return results;
 
-            var copyList = copies as IList<CopyAssetOperation> ?? copies.ToList();
-            var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount };
-            var perFileResults = new ConcurrentBag<ScriptRemapOperation>();
+            public IReadOnlyCollection<ScriptRemapOperation> ScriptRemaps => _scriptRemaps;
+            public int Unescaped => _unescaped;
+            public int ShaderFiles => _shaderFiles;
+            public int Textures => _textures;
 
-            Parallel.ForEach(copyList, parallelOptions, copy =>
+            /// <summary>Whether the file is read as text; binary assets can't hold any of these edits.</summary>
+            public bool Applies(CopyAssetOperation copy) => copy.Kind == FileType.Meta
+                ? _uncompressedTextures || _noMipmaps
+                : UnityFileUtils.ShouldScanForReferences(copy.TargetPath);
+
+            /// <summary>Returns <paramref name="content"/> itself when nothing changed.</summary>
+            public string Apply(CopyAssetOperation copy, string content)
             {
-                if (copy.Kind == FileType.Meta) return;
-                if (string.IsNullOrEmpty(copy.TargetPath) || !File.Exists(copy.TargetPath)) return;
+                if (string.IsNullOrEmpty(content))
+                    return content;
 
-                string content;
-                try { content = File.ReadAllText(copy.TargetPath); }
-                catch { return; }
-
-                if (string.IsNullOrEmpty(content)) return;
-                // Fast-reject files that contain no GUID references at all (binary blobs, simple SOs, etc.)
-                if (content.IndexOf("guid:", StringComparison.Ordinal) < 0) return;
-
-                var recordedForFile = new HashSet<string>();
-                bool modified = false;
-
-                string newContent = GuidRegex.Replace(content, match =>
+                if (copy.Kind == FileType.Meta)
                 {
-                    var oldGuid = match.Groups[1].Value;
-                    if (!guidMap.TryGetValue(oldGuid, out var mapping))
-                        return match.Value;
+                    if (content.IndexOf("TextureImporter:", StringComparison.Ordinal) < 0)
+                        return content;
+                    string edited = content;
+                    if (_uncompressedTextures)
+                        edited = SetIntegerFields(edited, "textureCompression: ");
+                    if (_noMipmaps)
+                        edited = SetIntegerFields(edited, "enableMipMap: ");
+                    if (!ReferenceEquals(edited, content))
+                        Interlocked.Increment(ref _textures);
+                    return edited;
+                }
 
-                    var recordKey = $"{copy.UnityPath}|{mapping.StubGuid}|{mapping.RealGuid}";
-                    if (recordedForFile.Add(recordKey))
+                string result = content;
+                if (result.IndexOf("\\u", StringComparison.Ordinal) >= 0)
+                {
+                    string normalized = YamlStringNormalizer.Normalize(result);
+                    if (!ReferenceEquals(normalized, result))
                     {
-                        perFileResults.Add(new ScriptRemapOperation
+                        result = normalized;
+                        Interlocked.Increment(ref _unescaped);
+                    }
+                }
+
+                if (!GuidText.MayContainGuids(result))
+                    return result;
+
+                if (_stubScripts.Count > 0)
+                    result = RemapStubScripts(copy, result);
+
+                string remapped = GuidText.Replace(result, _shaderRemaps);
+                if (!ReferenceEquals(remapped, result))
+                {
+                    result = remapped;
+                    Interlocked.Increment(ref _shaderFiles);
+                }
+
+                return _synchronizer.RewriteReferences(copy.TargetPath, result);
+            }
+
+            // Points references to AssetRipper's stub scripts at the project's real scripts.
+            private string RemapStubScripts(CopyAssetOperation copy, string content)
+            {
+                HashSet<string> recorded = null;
+                return GuidText.Replace(content, (string oldGuid, long? fileId, out string realGuid, out long newFileId) =>
+                {
+                    newFileId = fileId ?? 0;
+                    realGuid = null;
+                    if (!_stubScripts.TryGetValue(oldGuid, out var mapping))
+                        return false;
+
+                    if (recorded == null)
+                        recorded = new HashSet<string>();
+                    if (recorded.Add(mapping.StubGuid))
+                    {
+                        _scriptRemaps.Add(new ScriptRemapOperation
                         {
-                            TargetAssetPath = copy.UnityPath,
+                            AssetPath = copy.UnityPath,
                             ScriptType = mapping.TypeName,
                             StubGuid = mapping.StubGuid,
                             RealGuid = mapping.RealGuid,
-                            StubScriptPath = UnityPathUtils.FromAbsolute(mapping.StubPath, sourceDir),
-                            RealScriptPath = UnityPathUtils.FromAbsolute(mapping.RealPath, targetDir)
+                            StubScriptPath = UnityPathUtils.FromAbsolute(mapping.StubPath, _sourceDir),
+                            RealScriptPath = UnityPathUtils.FromAbsolute(mapping.RealPath, _targetDir)
                         });
                     }
 
-                    modified = true;
-                    return $"guid: {mapping.RealGuid}";
+                    realGuid = mapping.RealGuid;
+                    return true;
                 });
+            }
 
-                if (modified)
-                {
-                    try { File.WriteAllText(copy.TargetPath, newContent); }
-                    catch (Exception ex) { Debug.LogWarning($"Failed to rewrite script remaps in {copy.TargetPath}: {ex.Message}"); }
-                }
-            });
-
-            results.AddRange(perFileResults);
-            return results;
-        }
-
-        private static void CleanupEmptyDirectories(HashSet<string> createdDirectories)
-        {
-            if (createdDirectories == null || createdDirectories.Count == 0)
-                return;
-
-            var sortedDirs = createdDirectories.OrderByDescending(d => d.Length).ToList();
-
-            foreach (var dir in sortedDirs)
+            /// <summary>Sets every integer field named <paramref name="key"/> in a texture meta to 0.</summary>
+            private static string SetIntegerFields(string content, string key)
             {
-                if (!Directory.Exists(dir))
-                    continue;
-
-                if (Directory.GetFiles(dir).Any() || Directory.GetDirectories(dir).Any())
-                    continue;
-
-                try
+                StringBuilder builder = null;
+                int copied = 0, pos = 0;
+                while ((pos = content.IndexOf(key, pos, StringComparison.Ordinal)) >= 0)
                 {
-                    Directory.Delete(dir);
+                    int valueStart = pos + key.Length;
+                    int valueEnd = valueStart;
+                    while (valueEnd < content.Length && char.IsDigit(content[valueEnd]))
+                        valueEnd++;
+                    if (valueEnd > valueStart && !(valueEnd - valueStart == 1 && content[valueStart] == '0'))
+                    {
+                        if (builder == null)
+                            builder = new StringBuilder(content.Length);
+                        builder.Append(content, copied, valueStart - copied).Append('0');
+                        copied = valueEnd;
+                    }
+                    pos = valueEnd;
                 }
-                catch (Exception ex)
-                {
-                    Debug.LogWarning($"Failed to delete empty directory {dir}: {ex.Message}");
-                }
+                return builder == null ? content : builder.Append(content, copied, content.Length - copied).ToString();
             }
         }
-
     }
 }
