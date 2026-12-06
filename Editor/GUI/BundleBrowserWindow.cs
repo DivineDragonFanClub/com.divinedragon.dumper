@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Dragonstone;
 using UnityEditor;
 using UnityEngine;
@@ -81,13 +82,40 @@ namespace DivineDragon
             _folderIcon = GetIcon("Folder Icon");
             _fileIcon = GetIcon("DefaultAsset Icon");
             _searchIcon = GetIcon("Search Icon");
-            Reload();
+            RebuildTree(false);
+            BuildUI();
         }
 
         private void Reload()
         {
-            RebuildTree();
+            RebuildTree(true);
             BuildUI();
+        }
+
+        // The dump doesn't change, so it is scanned once per session, in the background, and shared by every window.
+        private static Task<string[]> s_Scan;
+        private static string s_ScanPath;
+
+        [InitializeOnLoadMethod]
+        private static void PrefetchBundleList() => EditorApplication.update += StartPrefetch;
+
+        // First editor update, once Core has read its settings.
+        private static void StartPrefetch()
+        {
+            EditorApplication.update -= StartPrefetch;
+            if (s_Scan == null && Configured) StartScan(BuildPath);
+        }
+
+        private static void StartScan(string path)
+        {
+            s_ScanPath = path;
+            s_Scan = Task.Run(() => Directory.Exists(path) ? Directory.GetFiles(path, "*.bundle", SearchOption.AllDirectories) : new string[0]);
+        }
+
+        private static string[] ScannedBundles(string path, bool rescan)
+        {
+            if (rescan || s_Scan == null || s_ScanPath != path || s_Scan.IsFaulted) StartScan(path);
+            return s_Scan.Result;
         }
 
         private static Texture GetIcon(string name) => EditorGUIUtility.IconContent(Pro ? "d_" + name : name)?.image;
@@ -128,7 +156,7 @@ namespace DivineDragon
         private static void ShowError(string message) => EditorUtility.DisplayDialog("Error", message, "OK");
 
         // Walk the Switch dump and turn every .bundle path into folder + file nodes.
-        private void RebuildTree()
+        private void RebuildTree(bool rescan)
         {
             _root = new Node { Name = string.Empty, IsFolder = true };
             _allFiles.Clear();
@@ -138,24 +166,26 @@ namespace DivineDragon
             string basePath = BuildPath;
             if (!Configured || !Directory.Exists(basePath)) return;
 
-            foreach (string file in Directory.GetFiles(basePath, "*.bundle", SearchOption.AllDirectories))
+            var folders = new Dictionary<string, Node>(StringComparer.Ordinal) { [string.Empty] = _root };
+            foreach (string file in ScannedBundles(basePath, rescan))
             {
                 string fullPath = file.Replace("\\", "/");
-                string[] parts = fullPath.Substring(basePath.Length).TrimStart('/').Split('/');
-                Node current = _root;
-                for (int i = 0; i < parts.Length; i++)
-                {
-                    Node next = current.Children.FirstOrDefault(c => c.Name == parts[i]);
-                    if (next == null)
-                    {
-                        bool isLeaf = i == parts.Length - 1;
-                        current.Children.Add(next = new Node { Name = parts[i], IsFolder = !isLeaf, FullPath = isLeaf ? fullPath : null });
-                    }
-                    current = next;
-                }
-                _allFiles.Add(current);
+                string relative = fullPath.Substring(basePath.Length).TrimStart('/');
+                int slash = relative.LastIndexOf('/');
+                var leaf = new Node { Name = relative.Substring(slash + 1), FullPath = fullPath };
+                GetFolder(folders, slash < 0 ? string.Empty : relative.Substring(0, slash)).Children.Add(leaf);
+                _allFiles.Add(leaf);
             }
             SortFolder(_root);
+        }
+
+        private static Node GetFolder(Dictionary<string, Node> folders, string path)
+        {
+            if (folders.TryGetValue(path, out Node folder)) return folder;
+            int slash = path.LastIndexOf('/');
+            folder = new Node { Name = path.Substring(slash + 1), IsFolder = true };
+            GetFolder(folders, slash < 0 ? string.Empty : path.Substring(0, slash)).Children.Add(folder);
+            return folders[path] = folder;
         }
 
         // Folders first, then files, both alphabetical, so the tree reads like a file browser.
