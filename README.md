@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.1
+
+- Fix materials losing their textures when the project already has them as PNG (extracted before 3.0.0) and the new export brings them as TGA.
+
 ## 3.0.0
 
 Breaking: these public members were removed; nothing in the Divine Dragon packages used them.
