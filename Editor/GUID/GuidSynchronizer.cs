@@ -55,16 +55,19 @@ namespace DivineDragon
             _subordinateGuids = new HashSet<string>(subordinateMetas.Values.Select(v => v.guid), StringComparer.OrdinalIgnoreCase);
 
             // Only project files at the same paths as ripped ones can need a mapping.
+            // The planner skips an image the project has in another format (PNG vs TGA), so that copy is mapped too.
             foreach (var kvp in subordinateMetas)
             {
-                var mainMetaPath = Path.Combine(_mainProjectPath, kvp.Key);
-                if (IsSharePrivate(kvp.Key) || !File.Exists(mainMetaPath)
+                if (IsSharePrivate(kvp.Key))
+                    continue;
+                var mainMetaPath = SyncOperationPlanner.FindExisting(Path.Combine(_mainProjectPath, kvp.Key));
+                if (mainMetaPath == null
                     || !MetaFileParser.TryGetGuidAndMainFileId(mainMetaPath, out var mainGuid, out var mainFileId)
                     || mainGuid == kvp.Value.guid)
                     continue;
                 _mappings.Add(new GuidMapping
                 {
-                    RelativePath = kvp.Key,
+                    RelativePath = mainMetaPath.Substring(_mainProjectPath.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
                     MainGuid = mainGuid,
                     SubordinateGuid = kvp.Value.guid,
                     MainMainObjectFileId = mainFileId,

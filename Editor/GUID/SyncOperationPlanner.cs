@@ -90,7 +90,7 @@ namespace DivineDragon
                 string unityPath = UnityPathUtils.FromAbsolute(targetFilePath, targetDir);
 
                 SkipReason? skip = ShouldSkipShader(keptShaderGuids, filePath, isMetaFile, plan.ShaderGuidRemaps, metaGuids) ? SkipReason.DuplicateShader
-                    : TargetExists(targetFilePath) ? SkipReason.AlreadyExists
+                    : FindExisting(targetFilePath) != null ? SkipReason.AlreadyExists
                     : (SkipReason?)null;
                 if (skip.HasValue)
                 {
@@ -381,20 +381,20 @@ namespace DivineDragon
             return true;
         }
 
-        /// <summary>True if the target is already in the project, possibly under another image format.</summary>
-        private static bool TargetExists(string targetPath)
+        /// <summary>The project's copy of the target, possibly under another image format, or null.</summary>
+        internal static string FindExisting(string targetPath)
         {
             if (File.Exists(targetPath))
-                return true;
+                return targetPath;
 
             bool isMeta = targetPath.EndsWith(".meta", StringComparison.OrdinalIgnoreCase);
             string assetPath = isMeta ? targetPath.Substring(0, targetPath.Length - 5) : targetPath;
             string extension = Path.GetExtension(assetPath);
             if (!ImageExtensions.Any(e => string.Equals(e, extension, StringComparison.OrdinalIgnoreCase)))
-                return false;
+                return null;
 
             string stem = assetPath.Substring(0, assetPath.Length - extension.Length);
-            return ImageExtensions.Any(other => File.Exists(stem + other + (isMeta ? ".meta" : "")));
+            return ImageExtensions.Select(other => stem + other + (isMeta ? ".meta" : "")).FirstOrDefault(File.Exists);
         }
     }
 }
