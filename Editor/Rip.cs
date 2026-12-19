@@ -68,6 +68,10 @@ namespace DivineDragon
                     return false;
                 }
 
+                int retagged = UnknownTags.Fix(sourceAssetsPath);
+                if (retagged > 0)
+                    Debug.Log($"[GUID Sync] Restored tag names in {retagged} file(s).");
+
                 var watch = Stopwatch.StartNew();
                 var plan = SyncOperationPlanner.BuildPlan(sourceAssetsPath, Application.dataPath, roots);
                 var operations = plan.Operations;

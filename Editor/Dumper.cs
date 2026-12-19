@@ -1,6 +1,9 @@
+using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Dragonstone;
+using UnityEditor;
 using UnityEngine;
 
 namespace DivineDragon
@@ -55,6 +58,54 @@ namespace DivineDragon
                 .Distinct())
                 builder.AddFile(dependency);
             return builder.ExportInBackground("dumper");
+        }
+
+        /// <summary>
+        /// Extracts the bundles holding these catalog addresses, with their dependencies, without blocking the editor.
+        /// </summary>
+        /// <param name="addresses">Addresses in the game's catalog, like "Unit/Model/uBody/..."</param>
+        /// <param name="label">Short name for the progress bar and the export folder</param>
+        /// <param name="keepOnlyReferenced">Copy only what the addresses reference, not everything in their bundles</param>
+        /// <returns>The request, or null if there was nothing to extract</returns>
+        public static ExtractionRequest ExtractAddressesInBackground(IEnumerable<string> addresses, string label, bool keepOnlyReferenced = false)
+        {
+            List<string> list = addresses?.Where(a => !string.IsNullOrEmpty(a)).Distinct(StringComparer.Ordinal).ToList() ?? new List<string>();
+            if (list.Count == 0)
+            {
+                Debug.LogWarning("[Dumper] Nothing to extract for " + label + ".");
+                return null;
+            }
+            if (!Initialize())
+            {
+                Debug.LogError("[Dumper] Failed to initialize. See earlier errors.");
+                return null;
+            }
+
+            List<string> bundles;
+            try
+            {
+                EditorUtility.DisplayProgressBar("Divine Dumper", "Resolving bundles for " + label, 0f);
+                bundles = list.SelectMany(CBT.GetDependenciesForAsset).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+            }
+            if (bundles.Count == 0)
+            {
+                Debug.LogError("[Dumper] No bundle found for " + label + ".");
+                return null;
+            }
+
+            Debug.Log($"[Dumper] Extracting {label}: {list.Count} addresses from {bundles.Count} bundles.");
+            var request = new AssetRipperRequestBuilder();
+            foreach (string bundle in bundles)
+                request.AddFile(bundle);
+            // Dependency bundles hold much more than these addresses use.
+            List<string> roots = keepOnlyReferenced ? list.Select(CBT.GetAssetPathForAddress).ToList() : null;
+            if (roots != null && roots.All(r => r != null))
+                request.KeepOnlyReferencedFrom(roots);
+            return request.ExportInBackground(label);
         }
 
         /// <summary>

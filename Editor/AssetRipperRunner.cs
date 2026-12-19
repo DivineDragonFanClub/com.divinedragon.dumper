@@ -7,7 +7,6 @@ using System.Text;
 using System.Threading;
 using UnityEditor;
 using UnityEngine;
-using Debug = UnityEngine.Debug;
 
 namespace DivineDragon
 {
@@ -33,7 +32,7 @@ namespace DivineDragon
         {
             if (Running)
             {
-                Debug.Log("AssetRipper is already running?");
+                UnityEngine.Debug.Log("AssetRipper is already running?");
                 return;
             }
             if (string.IsNullOrEmpty(executablePath))
@@ -63,14 +62,14 @@ namespace DivineDragon
                 }
                 catch (Exception ex)
                 {
-                    Debug.LogError("Process error: " + ex.Message);
+                    UnityEngine.Debug.LogError("Process error: " + ex.Message);
                 }
                 finally
                 {
                     process?.Dispose();
                     _assetRipperProcess = null;
                     _cancelRequested = false;
-                    Debug.Log("AssetRipperRunner thread is stopped");
+                    UnityEngine.Debug.Log("AssetRipperRunner thread is stopped");
                 }
             });
             _processThread.Start();
@@ -165,20 +164,20 @@ namespace DivineDragon
             string help = ProbeHelp(executablePath);
             if (string.IsNullOrEmpty(help))
             {
-                Debug.LogWarning("AssetRipper --help probe returned no output; defaulting to '" + newArgs + "'.");
+                UnityEngine.Debug.LogWarning("AssetRipper --help probe returned no output; defaulting to '" + newArgs + "'.");
             }
             else if (!help.Contains("--headless") && help.Contains("--launch-browser"))
             {
                 args = "--launch-browser=false --port=6969";
-                Debug.LogWarning("Detected an older AssetRipper build (uses --launch-browser). Consider updating to a newer AssetRipper release.");
+                UnityEngine.Debug.LogWarning("Detected an older AssetRipper build (uses --launch-browser). Consider updating to a newer AssetRipper release.");
             }
             else if (!help.Contains("--headless"))
             {
-                Debug.LogWarning("Could not detect AssetRipper command-line flavor from --help output; defaulting to '" + newArgs + "'. Help output was:\n" + help);
+                UnityEngine.Debug.LogWarning("Could not detect AssetRipper command-line flavor from --help output; defaulting to '" + newArgs + "'. Help output was:\n" + help);
             }
 
             _argumentsCache[cacheKey] = args;
-            Debug.Log($"AssetRipper launch arguments: {args}");
+            UnityEngine.Debug.Log($"AssetRipper launch arguments: {args}");
             return args;
         }
 
@@ -204,13 +203,13 @@ namespace DivineDragon
                 if (!process.WaitForExit(5000))
                 {
                     try { process.Kill(); } catch { }
-                    Debug.LogWarning("AssetRipper --help probe timed out after 5s.");
+                    UnityEngine.Debug.LogWarning("AssetRipper --help probe timed out after 5s.");
                 }
                 return output.ToString();
             }
             catch (Exception ex)
             {
-                Debug.LogWarning($"AssetRipper --help probe failed: {ex.Message}");
+                UnityEngine.Debug.LogWarning($"AssetRipper --help probe failed: {ex.Message}");
                 return string.Empty;
             }
         }
@@ -247,7 +246,7 @@ namespace DivineDragon
                 _cancelRequested = true;
                 _processThread.Join();
                 _processThread = null;
-                Debug.Log("Running Dispose for AssetRipperRunner");
+                UnityEngine.Debug.Log("Running Dispose for AssetRipperRunner");
             }
         }
     }

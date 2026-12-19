@@ -10,7 +10,6 @@ using System.Threading.Tasks;
 using Dragonstone;
 using UnityEditor;
 using UnityEngine;
-using Debug = UnityEngine.Debug;
 using RipperSettings = DivineDragon.GUI.Settings.DivineRipperSettingsProvider;
 
 namespace DivineDragon
@@ -62,7 +61,7 @@ namespace DivineDragon
             foreach (Action<ExtractionRequest> callback in callbacks?.GetInvocationList() ?? Array.Empty<Delegate>())
             {
                 try { callback(this); }
-                catch (Exception e) { Debug.LogException(e); }
+                catch (Exception e) { UnityEngine.Debug.LogException(e); }
             }
             m_Source.TrySetResult(ok);
         }
@@ -160,16 +159,16 @@ namespace DivineDragon
                         ? job.Requests.SelectMany(r => r.Roots).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
                         : null;
                     ok = Rip.MergeExtractedAssets(job.ExportPath, out imported, roots);
-                    Debug.Log($"[Timing] Merge and import: {watch.ElapsedMilliseconds}ms");
+                    UnityEngine.Debug.Log($"[Timing] Merge and import: {watch.ElapsedMilliseconds}ms");
                 }
                 catch (Exception e)
                 {
-                    Debug.LogException(e);
+                    UnityEngine.Debug.LogException(e);
                     ok = false;
                 }
             }
             else if (job.RipTask.Exception != null)
-                Debug.LogError("[Dumper] Extraction failed: " + job.RipTask.Exception.GetBaseException().Message);
+                UnityEngine.Debug.LogError("[Dumper] Extraction failed: " + job.RipTask.Exception.GetBaseException().Message);
             Finish(job, ok, imported);
         }
 
@@ -181,7 +180,7 @@ namespace DivineDragon
             job.Label = string.Join(", ", job.Requests.Select(r => r.Label).Distinct());
             if (job.Files.Count == 0)
             {
-                Debug.LogWarning("[Dumper] Nothing to extract for " + job.Label + ".");
+                UnityEngine.Debug.LogWarning("[Dumper] Nothing to extract for " + job.Label + ".");
                 CompleteAll(job.Requests, false, null);
                 return;
             }
@@ -193,25 +192,25 @@ namespace DivineDragon
             job.KeepExport = RipperSettings.IsSyncDevModeEnabled;
             AssetRipperRunner.UnityVersion = Application.unityVersion;
             try { AssetRipperRunner.PrepareLaunchArguments(ripperPath); }
-            catch (Exception e) { Debug.LogException(e); }
+            catch (Exception e) { UnityEngine.Debug.LogException(e); }
             job.ExportPath = job.KeepExport ? Rip.CreatePersistentExportFolder(job.Requests[0].Label) : Rip.GenerateTemporaryDirectoryPath();
             Directory.CreateDirectory(job.ExportPath);
 
             job.ProgressId = Progress.Start("Extracting " + job.Label, job.Files.Count + " bundles");
             Progress.RegisterCancelCallback(job.ProgressId, () => { Cancel("cancelled"); return true; });
             EditorApplication.LockReloadAssemblies();
-            Debug.Log($"[Dumper] Extracting {job.Label}: {job.Files.Count} bundles.");
+            UnityEngine.Debug.Log($"[Dumper] Extracting {job.Label}: {job.Files.Count} bundles.");
             s_Current = job;
             job.RipTask = System.Threading.Tasks.Task.Run(() => RunRipper(job, ripperPath, buildPath, windows));
         }
 
-        // Worker thread: no Unity API besides Debug.Log.
+        // Worker thread: no Unity API besides UnityEngine.Debug.Log.
         private static bool RunRipper(Job job, string ripperPath, string buildPath, bool windows)
         {
             var watch = Stopwatch.StartNew();
             void Lap(string what)
             {
-                Debug.Log($"[Timing] {what}: {watch.ElapsedMilliseconds}ms");
+                UnityEngine.Debug.Log($"[Timing] {what}: {watch.ElapsedMilliseconds}ms");
                 watch.Restart();
             }
 
@@ -292,10 +291,10 @@ namespace DivineDragon
             Job job = s_Current;
             if (job == null || job.Cancelled) return;
             job.Cancelled = true;
-            Debug.LogWarning("[Dumper] Extraction stopped: " + reason + ".");
+            UnityEngine.Debug.LogWarning("[Dumper] Extraction stopped: " + reason + ".");
             // Killing AssetRipper fails the worker's pending request, which ends the task.
             try { job.Runner?.Dispose(); }
-            catch (Exception e) { Debug.LogException(e); }
+            catch (Exception e) { UnityEngine.Debug.LogException(e); }
             if (!job.RipTask.IsCompleted) job.RipTask.Wait(5000);
             Finish(job, false, null);
         }
@@ -322,7 +321,7 @@ namespace DivineDragon
             if (state != PlayModeStateChange.ExitingEditMode || s_Current == null) return;
             // Without a domain reload the job survives.
             if (EditorSettings.enterPlayModeOptionsEnabled && (EditorSettings.enterPlayModeOptions & EnterPlayModeOptions.DisableDomainReload) != 0) return;
-            Debug.LogWarning("[Dumper] An extraction is running; enter Play mode once it finishes (see the progress bar in the bottom right corner).");
+            UnityEngine.Debug.LogWarning("[Dumper] An extraction is running; enter Play mode once it finishes (see the progress bar in the bottom right corner).");
             EditorApplication.isPlaying = false;
         }
 
@@ -330,7 +329,7 @@ namespace DivineDragon
         {
             if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return;
             try { Directory.Delete(directory, true); }
-            catch (Exception e) { Debug.LogWarning($"[Dumper] Could not delete {directory}: {e.Message}"); }
+            catch (Exception e) { UnityEngine.Debug.LogWarning($"[Dumper] Could not delete {directory}: {e.Message}"); }
         }
     }
 }

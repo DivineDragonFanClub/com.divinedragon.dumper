@@ -1,0 +1,228 @@
+# English for the words in the game's AssetTable preset names (PresetName, like "個人/リュール女").
+# One "Japanese<Tab>English" per line. These win over the names read from the game's messages;
+# a preset is split into the longest words this list and the game's names know.
+
+# Categories
+個人	Characters
+兵種	Classes
+紋章士	Emblem
+エンゲージ	Engage
+エンゲ技	Engage Attack
+カットシーン	Cutscenes
+一枚絵	Illustrations
+上級衣装	Advanced Outfits
+乗り物	Mounts
+amiibo特典衣装	amiibo Outfits
+体型調整	Proportions
+拠点	Somniel
+私服	Casual
+水着	Swimsuit
+鍛錬着	Training Wear
+汎用	Generic
+魔法	Magic
+ダミー	Dummy
+DLC_	DLC
+DLC	DLC
+
+# Emblems (their names are in the God messages, which the viewers don't extract)
+マルス	Marth
+シグルド	Sigurd
+セリカ	Celica
+ミカヤ	Micaiah
+ロイ	Roy
+リーフ	Leif
+ルキナ	Lucina
+リン	Lyn
+アイク	Ike
+ベレト	Byleth
+カムイ	Corrin
+エイリーク	Eirika
+エフラム	Ephraim
+エーデルガルト	Edelgard
+ディミトリ	Dimitri
+クロード	Claude
+クロム	Chrom
+ルフレ	Robin
+ヴェロニカ	Veronica
+セネリオ	Soren
+カミラ	Camilla
+チキ	Tiki
+ヘクトル	Hector
+三級長	Three Houses
+闇の紋章士	Emblem of Darkness
+
+# Other names
+ソラ	Sommie
+エル	Nel
+ラファール	Rafal
+イル	Il
+ノヴァ	Nova
+ミタン	Mitan
+グレゴリー	Gregory
+マデリーン	Madeline
+テッツィ	Tetchie
+トッツィ	Totchie
+テランダ	Telanda
+ローダン	Rodan
+アビューム	Abyme
+ジャン	Jean
+イルシオン	Elusia
+ソルム	Solm
+フィレネ	Firene
+ブロディア	Brodia
+リトス	Lythos
+アヴニール	Avenir
+クピードー	Cupido
+スレイプニル	Sleipnir
+メリュジーヌ	Melusine
+リンドブルム	Lindwurm
+オヴスキュリテ	Obscurité
+エクスカリバー	Excalibur
+レクスカリバー	Rexcalibur
+エリヴァーガル	Élivágar
+セレスティア	Celestia
+ボルガノン	Bolganone
+トロン	Thoron
+メティオ	Meteor
+ファイアー	Fire
+サンダー	Thunder
+ウィンド	Wind
+サージ	Surge
+エルファイア	Elfire
+エルサンダー	Elthunder
+エルウィンド	Elwind
+エルサージ	Elsurge
+サンダーストーム	Thunderstorm
+ライトニング	Lightning
+マージカノン	Mage Cannon
+エンチャント	Enchanter
+エンゲージブレイク	Engage Break
+
+# Engage attacks the game's Skill messages don't name (DLC). Unverified: the in-game English may differ.
+絆神竜破	Bond Blast
+神竜の祝福	Divine Blessing
+反撃の構え	Ostian Counter
+ギガサンダーソード	Giga Levin Sword
+ディザスター	Disaster
+暗夜爆砕陣	Nohrian Blast
+
+# Classes and units
+ソシアルナイト	Cavalier
+ソード	Sword
+ランス	Lance
+アクス	Axe
+アーマーナイト	Armor Knight
+アーマー	Armor
+ペガサスナイト	Pegasus Knight
+ドラゴンナイト	Wyvern Knight
+グリフォンナイト	Griffin Knight
+ウルフナイト	Wolf Knight
+グレートナイト	Great Knight
+ジェネラル	General
+ベルセルク	Berserker
+マージナイト	Mage Knight
+パラディン	Paladin
+ボウナイト	Bow Knight
+ロイヤルナイト	Royal Knight
+ドラゴンライド	Dragon Ride
+アクセサリ屋	Accessory Shop
+兵	Soldier
+将校	Officer
+平民	Commoner
+高貴	Noble
+人	Human
+父親	Father
+母親	Mother
+邪竜ノ子	Fell Child
+大邪竜	Great Fell Dragon
+邪竜	Fell Dragon
+幻影飛竜	Phantom Wyvern
+筋肉体操	Muscle Workout
+
+# Weapons and mounts
+剣	Sword
+槍	Lance
+斧	Axe
+弓	Bow
+杖	Staff
+短剣	Dagger
+短	Dagger
+魔	Tome
+拳	Fist
+気功	Arts
+素手	Unarmed
+手斧	Hand Axe
+手槍	Javelin
+投擲	Throw
+投	Throw
+騎馬	Cavalry
+馬	Horse
+天馬	Pegasus
+天	Flier
+竜	Dragon
+飛竜	Wyvern
+狼	Wolf
+グリフォン	Griffin
+グ	Griffin
+物理	Physical
+反撃	Counter
+ブレス	Breath
+薙ぎ払いビーム	Sweeping Beam
+フォーム	Form
+連携	Backup
+重装	Armored
+飛行	Flying
+竜族	Dragon
+下級	Base
+上級	Advanced
+
+# Variants and outfits
+男	Male
+女	Female
+黒	Black
+白	White
+超	Super
+異形	Corrupted
+裏	Alt.
+善	Good
+発動者	User
+シンクロ	Sync
+英雄召喚	Summon Hero
+協力	Joint
+仮	tentative
+和装	Kimono
+カチューシャ	Headband
+リボン	Ribbon
+頭	Head
+眼鏡	Glasses
+耳飾り	Earrings
+耳	Ears
+ウサギ	Rabbit
+キツネ	Fox
+犬	Dog
+しっぽ	Tail
+つめ	Claws
+着ぐるみ	Costume
+被り物	Headgear
+フード	Hood
+除	Off
+洗脳	Brainwashed
+角折れ	Broken Horn
+裏切り前	Before Betrayal
+裏切り後	After Betrayal
+ナイフ付き	With Knife
+青年	Young
+壮年	Middle-aged
+老人	Elderly
+おじいさん	Old Man
+おばさん	Auntie
+お姉さん	Young Lady
+女の子	Girl
+男の子	Boy
+訪問	Visit
+Ａ	A
+Ｂ	B
+Ｃ	C
+１	1
+２	2
+３	3

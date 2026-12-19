@@ -151,7 +151,7 @@ namespace DivineDragon
             /// <summary>Whether the file is read as text; binary assets can't hold any of these edits.</summary>
             public bool Applies(CopyAssetOperation copy) => copy.Kind == FileType.Meta
                 ? _uncompressedTextures || _noMipmaps
-                : UnityFileUtils.ShouldScanForReferences(copy.TargetPath);
+                : UnityFileUtils.ShouldScanForReferences(copy.SourcePath);
 
             /// <summary>Returns <paramref name="content"/> itself when nothing changed.</summary>
             public string Apply(CopyAssetOperation copy, string content)
