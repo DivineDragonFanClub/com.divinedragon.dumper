@@ -99,6 +99,20 @@ namespace DivineDragon.Characters
             return manifest == null ? CharacterExtractionHandle.Failed(null, error) : Extract(manifest, null, keepOnlyReferenced);
         }
 
+        /// <summary>Extracts everything several appearances need in one run, logging their warnings. Null if there was nothing to extract.</summary>
+        public static ExtractionRequest Extract(IEnumerable<(string label, CharacterAppearance appearance)> characters, string label, bool keepOnlyReferenced = false)
+        {
+            var addresses = new List<string>();
+            foreach (var (name, appearance) in characters)
+            {
+                CharacterManifest manifest = CharacterManifest.Create(appearance, name);
+                foreach (string warning in manifest.Warnings)
+                    Debug.LogWarning("[Characters] " + name + ": " + warning);
+                addresses.AddRange(manifest.Addresses);
+            }
+            return Dumper.ExtractAddressesInBackground(addresses, label, keepOnlyReferenced);
+        }
+
         /// <summary>Extracts a manifest's included parts, with what they depend on, in the background.</summary>
         /// <param name="label">Short name for the progress bar; defaults to "character"</param>
         /// <param name="keepOnlyReferenced">Copy only what the parts reference, not everything in their bundles</param>

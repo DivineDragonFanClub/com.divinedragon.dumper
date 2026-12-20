@@ -52,6 +52,7 @@ namespace DivineDragon
                 return null;
             }
 
+            TmpEssentials.Ensure();
             var builder = new AssetRipperRequestBuilder();
             foreach (string dependency in paths
                 .SelectMany(bundle => CBT.GetDependenciesForAsset(CBT.PathToInternalId(bundle.Replace("\\", "/"))))
@@ -70,6 +71,7 @@ namespace DivineDragon
         public static ExtractionRequest ExtractAddressesInBackground(IEnumerable<string> addresses, string label, bool keepOnlyReferenced = false)
         {
             List<string> list = addresses?.Where(a => !string.IsNullOrEmpty(a)).Distinct(StringComparer.Ordinal).ToList() ?? new List<string>();
+            TmpEssentials.Ensure();
             if (list.Count == 0)
             {
                 Debug.LogWarning("[Dumper] Nothing to extract for " + label + ".");
@@ -106,6 +108,73 @@ namespace DivineDragon
             if (roots != null && roots.All(r => r != null))
                 request.KeepOnlyReferencedFrom(roots);
             return request.ExportInBackground(label);
+        }
+
+        /// <summary>Catalog addresses whose not-yet-extracted assets are missing from the project.</summary>
+        public static List<string> NotExtracted(IEnumerable<string> addresses) =>
+            addresses.Where(a => GameCatalogLocator.GetProjectPath(a) == null).ToList();
+
+        /// <summary>
+        /// Extracts these addresses again: extraction never overwrites, so what is already extracted for them goes to the
+        /// Recycle Bin first (an address's folder, or the folder above its Prefabs folder).
+        /// </summary>
+        /// <param name="confirm">Ask the user first, listing the folders</param>
+        /// <returns>The request, or null if nothing was extracted yet, the user cancelled or nothing could be queued</returns>
+        public static ExtractionRequest Reextract(IEnumerable<string> addresses, string label, bool confirm = false, bool keepOnlyReferenced = false)
+        {
+            List<string> list = addresses.ToList();
+            var folders = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (string path in list.Select(GameCatalogLocator.GetProjectPath).Where(p => p != null))
+            {
+                int prefabs = path.IndexOf("/Prefabs/", StringComparison.Ordinal);
+                folders.Add(prefabs > 0 ? path.Substring(0, prefabs) : path);
+            }
+            if (folders.Count == 0)
+            {
+                Debug.Log("[Dumper] Nothing extracted to replace for " + label + ".");
+                return null;
+            }
+            if (confirm && !EditorUtility.DisplayDialog("Re-extract " + label,
+                    "These folders go to the Recycle Bin and are extracted again:\n\n" + string.Join("\n", folders), "Re-extract", "Cancel"))
+                return null;
+
+            var failed = new List<string>();
+            AssetDatabase.MoveAssetsToTrash(folders.ToArray(), failed);
+            foreach (string path in failed)
+                Debug.LogWarning("[Dumper] Could not move " + path + " to the Recycle Bin.");
+            Debug.Log("[Dumper] Re-extracting " + folders.Count + " folders for " + label + ": " + string.Join(", ", folders));
+            return ExtractAddressesInBackground(list, label, keepOnlyReferenced);
+        }
+
+        /// <summary>Scene addresses in the game catalog under a project folder, like "Assets/Share/Scenes/Map/", sorted.</summary>
+        public static List<string> CatalogScenes(string folder) => CBT.AssetPaths
+            .Where(p => p.Key.StartsWith(folder, StringComparison.OrdinalIgnoreCase) && p.Key.EndsWith(".unity", StringComparison.OrdinalIgnoreCase))
+            .Select(p => p.Value).Distinct().OrderBy(a => a, StringComparer.Ordinal).ToList();
+
+        /// <summary>Whether a scene address is extracted to the project.</summary>
+        public static bool IsSceneExtracted(string address)
+        {
+            string path = CBT.GetAssetPathForAddress(address);
+            return path != null && File.Exists(path);
+        }
+
+        /// <summary>Extracts a scene with only what it references. Its request only succeeds if the scene file was exported.</summary>
+        /// <returns>The request, or null if the catalog has no such scene or nothing could be queued</returns>
+        public static ExtractionRequest ExtractSceneInBackground(string address)
+        {
+            if (!Initialize() || CBT.ResolveAddress(address) == null)
+            {
+                Debug.LogError("[Dumper] The game catalog has no scene " + address);
+                return null;
+            }
+            ExtractionRequest request = ExtractAddressesInBackground(new[] { address }, "scene_" + address, keepOnlyReferenced: true);
+            if (request != null)
+                request.Completed += r =>
+                {
+                    if (r.Succeeded && !IsSceneExtracted(address))
+                        Debug.LogError("[Dumper] AssetRipper ran but " + CBT.GetAssetPathForAddress(address) + " was not exported.");
+                };
+            return request;
         }
 
         /// <summary>

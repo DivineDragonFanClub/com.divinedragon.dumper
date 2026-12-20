@@ -1,10 +1,11 @@
 {
   "name": "com.divinedragon.dumper",
   "displayName": "Divine Dumper",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "unity": "2020.3",
   "description": "Dumper package for the Divine Dragon suite.",
   "dependencies": {
-    "com.divinedragon.gamecode": "1.1.0"
+    "com.divinedragon.gamecode": "1.1.0",
+    "com.unity.textmeshpro": "3.0.6"
   }
 }
