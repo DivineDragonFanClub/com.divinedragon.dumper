@@ -9,7 +9,7 @@ using ImGui = UnityEngine.GUI;
 
 namespace DivineDragon.Characters
 {
-    /// <summary>Shows the effects of extra flags without changing the caller's request until Done.</summary>
+    /// <summary>Shows the effects of extra flags and reports each edit while the picker stays open.</summary>
     public sealed class AssetConditionPicker : PopupWindowContent
     {
         private static readonly Dictionary<string, string> Labels = new Dictionary<string, string>
@@ -36,9 +36,10 @@ namespace DivineDragon.Characters
         };
 
         private readonly CharacterRequest m_Request;
-        private readonly Action<string[]> m_Accept;
+        private readonly Action<string[]> m_Changed;
         private readonly SearchField m_Search = new SearchField();
-        private readonly List<string> m_Extras;
+        private readonly List<string> m_Extras = new List<string>();
+        private readonly Dictionary<string, string> m_Parents = new Dictionary<string, string>();
         private readonly List<string> m_All = new List<string>();
         private readonly List<string> m_Visible = new List<string>();
         private Dictionary<string, int> m_Changes;
@@ -68,9 +69,41 @@ namespace DivineDragon.Characters
             m_English = english;
             m_Japanese = japanese;
             m_Request = request.Clone();
-            m_Accept = accept;
-            m_Extras = m_Request.Conditions.Distinct().ToList();
+            m_Changed = accept;
+            // Replay only the saved path, without notifying the owner. An option can be
+            // revealed by different choices on different builds.
             Refresh();
+            var saved = m_Request.Conditions.Distinct().ToList();
+            while (saved.Count > 0)
+            {
+                // A child can precede its parent in the saved list after a re-check.
+                string key = saved.FirstOrDefault(m_All.Contains);
+                if (key == null)
+                {
+                    m_Extras.AddRange(saved);
+                    Refresh();
+                    break;
+                }
+                saved.Remove(key);
+                m_Extras.Add(key);
+                Refresh(key);
+            }
+            // Preserve the owner's key order when reporting the next change.
+            m_Extras.Clear();
+            m_Extras.AddRange(m_Request.Conditions.Distinct());
+            // Start with checked roots first, then keep the order stable during edits.
+            var roots = m_Extras.Where(k => !m_Parents.ContainsKey(k)).ToList();
+            m_All.RemoveAll(roots.Contains);
+            m_All.InsertRange(0, roots);
+            UpdateRows();
+        }
+
+        // The owner restores its slot on Undo. Dismiss our snapshot before another click can overwrite it.
+        public override void OnOpen() => Undo.undoRedoPerformed += CloseOnUndo;
+        public override void OnClose() => Undo.undoRedoPerformed -= CloseOnUndo;
+        private void CloseOnUndo()
+        {
+            if (editorWindow != null) editorWindow.Close();
         }
 
         public override Vector2 GetWindowSize() => new Vector2(m_Width, 50 + 13 * Row + 38);
@@ -78,6 +111,8 @@ namespace DivineDragon.Characters
         public static string Label(string key)
         {
             if (Labels.TryGetValue(key, out var label)) return label;
+            if (key.StartsWith("敵", StringComparison.Ordinal) && key.Length > 1)
+                return "Enemy " + PresetNames.English(key.Substring(1));
             return key.Contains("_") ? PresetNames.NameOf(key) ?? key : PresetNames.English(key);
         }
 
@@ -138,7 +173,7 @@ namespace DivineDragon.Characters
 
         private static bool Army(string key) => key == "赤軍" || key == "緑軍";
 
-        private void Refresh()
+        private void Refresh(string revealedBy = null)
         {
             var person = StructData<PersonData>.TryGet(m_Request.Pid);
             string jid = string.IsNullOrEmpty(m_Request.Jid) ? person?.Jid : m_Request.Jid;
@@ -149,11 +184,25 @@ namespace DivineDragon.Characters
             m_Effects.Clear();
             if (person != null && (person.Gender == Gender.Female || job?.Flag?.Test(JobData.Flags.FemaleOnly) != true))
                 CompareChoices();
-            // Keep the remaining rows in place and append newly available choices.
             m_All.RemoveAll(k => !Available(k));
             var known = new HashSet<string>(m_All);
+            foreach (string child in m_Parents.Keys.ToArray())
+            {
+                string parent = m_Parents[child];
+                // Remember the position of a checked but inactive child across a re-check.
+                if (!known.Contains(child) || !known.Contains(parent) || (!m_Extras.Contains(parent) && Direct(child)))
+                    m_Parents.Remove(child);
+            }
+
+            // Only newly available rows become children. Never duplicate a shared option
+            // or move an existing sibling just because its impact or rank changed.
+            bool group = revealedBy != null && known.Contains(revealedBy);
             foreach (string key in m_Extras.Concat(Ranked()))
-                if (known.Add(key)) m_All.Add(key);
+            {
+                if (!known.Add(key)) continue;
+                m_All.Add(key);
+                if (group) m_Parents[key] = revealedBy;
+            }
             UpdateRows();
         }
 
@@ -170,9 +219,29 @@ namespace DivineDragon.Characters
         {
             string text = m_Text.Trim();
             m_Visible.Clear();
-            m_Visible.AddRange(m_All.Where(key => text.Length == 0 ||
-                key.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                Label(key).IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0));
+            if (text.Length != 0)
+            {
+                // Search is flat so a matching child can stand alone.
+                m_Visible.AddRange(m_All.Where(key => key.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    Label(key).IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0));
+                return;
+            }
+            var branches = m_All.Where(m_Parents.ContainsKey).ToLookup(k => m_Parents[k]);
+            void Append(string key)
+            {
+                m_Visible.Add(key);
+                foreach (string child in branches[key]) Append(child);
+            }
+            foreach (string key in m_All)
+                if (!m_Parents.ContainsKey(key)) Append(key);
+        }
+
+        private int Depth(string key)
+        {
+            int depth = 0;
+            if (string.IsNullOrWhiteSpace(m_Text))
+                while (m_Parents.TryGetValue(key, out key) && m_Extras.Contains(key)) ++depth;
+            return depth;
         }
 
         private void Filter()
@@ -192,12 +261,25 @@ namespace DivineDragon.Characters
         private void Toggle(string key)
         {
             int previous = m_Visible.IndexOf(key);
+            if (!m_Extras.Contains(key) && m_Automatic.Contains(key)) return;
             ToggleIn(m_Extras, key);
-            Refresh();
+            Refresh(m_Extras.Contains(key) ? key : null);
             int current = m_Visible.IndexOf(key);
             m_Cursor = current >= 0 ? current : Mathf.Min(previous, m_Visible.Count - 1);
             if (current >= 0 && previous >= 0)
                 m_Scroll.y = Mathf.Max(0, m_Scroll.y + (current - previous) * Row);
+            m_Changed(m_Extras.ToArray());
+        }
+
+        private void Clear()
+        {
+            if (m_Extras.Count == 0) return;
+            m_Extras.Clear();
+            m_All.Clear();
+            Refresh();
+            m_Cursor = -1;
+            m_Scroll = Vector2.zero;
+            m_Changed(Array.Empty<string>());
         }
 
         private string Effect(string key) => Direct(key) ? m_Effects[key] : "No current change";
@@ -249,17 +331,10 @@ namespace DivineDragon.Characters
 
             float y = area.yMax - 31;
             using (new EditorGUI.DisabledScope(m_Extras.Count == 0))
-                if (ImGui.Button(new Rect(8, y, 76, 23), "Clear"))
-                {
-                    m_Extras.Clear();
-                    m_Cursor = -1;
-                    Refresh();
-                }
+                if (ImGui.Button(new Rect(8, y, 76, 23), "Clear")) Clear();
             ImGui.Label(new Rect(94, y + 1, 200, 20), m_Extras.Count + " selected", EditorStyles.miniLabel);
-            if (ImGui.Button(new Rect(area.xMax - 194, y, 86, 23), "Cancel")) { editorWindow.Close(); GUIUtility.ExitGUI(); }
-            if (ImGui.Button(new Rect(area.xMax - 100, y, 92, 23), "Done"))
+            if (ImGui.Button(new Rect(area.xMax - 94, y, 86, 23), "Close"))
             {
-                m_Accept(m_Extras.ToArray());
                 editorWindow.Close();
                 GUIUtility.ExitGUI();
             }
@@ -305,9 +380,19 @@ namespace DivineDragon.Characters
                 else if ((i & 1) != 0) EditorGUI.DrawRect(row, new Color(0, 0, 0, .05f));
                 if (i == m_Cursor)
                     EditorGUI.DrawRect(new Rect(0, row.y, 3, Row), new Color(.33f, .65f, 1f));
+                float indent = Mathf.Min(Depth(key), 4) * 16;
                 if (e.type == EventType.Repaint)
-                    EditorStyles.toggle.Draw(new Rect(6, row.y + 2, 18, 19), GUIContent.none, false, false, selected, false);
-                DrawCells(row, Label(key), key, Effect(key), selected ? m_SelectedStyle : EditorStyles.label);
+                {
+                    if (indent > 0)
+                    {
+                        var guide = new Color(.55f, .55f, .55f, .75f);
+                        bool continues = i + 1 < m_Visible.Count && Depth(m_Visible[i + 1]) * 16 >= indent;
+                        EditorGUI.DrawRect(new Rect(indent - 4, row.y, 1, continues ? Row : 12), guide);
+                        EditorGUI.DrawRect(new Rect(indent - 4, row.y + 11, 8, 1), guide);
+                    }
+                    EditorStyles.toggle.Draw(new Rect(6 + indent, row.y + 2, 18, 19), GUIContent.none, false, false, selected, false);
+                }
+                DrawCells(row, Label(key), key, Effect(key), selected ? m_SelectedStyle : EditorStyles.label, indent);
             }
             ImGui.EndScrollView();
             if (clicked != null)
@@ -317,16 +402,16 @@ namespace DivineDragon.Characters
             }
         }
 
-        private void DrawCells(Rect row, string english, string key, string effect, GUIStyle style)
+        private void DrawCells(Rect row, string english, string key, string effect, GUIStyle style, float indent = 0)
         {
-            float x = row.x + 24;
+            float x = row.x + 24 + indent;
             float names = row.width - 24 - Mathf.Floor(row.width * .37f);
             void Cell(float width, string value)
             {
                 ImGui.Label(new Rect(x + 3, row.y, width - 6, row.height), value, style);
                 x += width;
             }
-            if (m_English) Cell(m_Japanese ? Mathf.Floor(names * .54f) : names, m_Japanese && english == key ? "—" : english);
+            if (m_English) Cell((m_Japanese ? Mathf.Floor(names * .54f) : names) - indent, m_Japanese && english == key ? "—" : english);
             if (m_Japanese || !m_English) Cell(row.x + 24 + names - x, key);
             Cell(row.xMax - x, effect);
         }
