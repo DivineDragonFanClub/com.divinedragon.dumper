@@ -65,6 +65,19 @@ namespace DivineDragon.Characters
                 result = new AssetTable.Result { OnRowApplied = onRowApplied }.Setup(row);
                 label = PresetNames.English(request.Preset);
             }
+            else if (request.UsesEmblem)
+            {
+                var god = StructData<GodData>.TryGet(request.Gid);
+                if (god == null)
+                {
+                    error = "No Emblem " + request.Gid;
+                    return null;
+                }
+                var keys = request.Conditions ?? Array.Empty<string>();
+                if (!string.IsNullOrEmpty(request.GodVariant))
+                    keys = keys.Concat(new[] { request.GodVariant }).ToArray();
+                result = new AssetTable.Result { OnRowApplied = onRowApplied }.Setup(request.Mode, god, request.GodDarkness, keys);
+            }
             else
             {
                 PersonData person = StructData<PersonData>.TryGet(request.Pid);

@@ -175,15 +175,27 @@ namespace DivineDragon.Characters
 
         private void Refresh(string revealedBy = null)
         {
-            var person = StructData<PersonData>.TryGet(m_Request.Pid);
-            string jid = string.IsNullOrEmpty(m_Request.Jid) ? person?.Jid : m_Request.Jid;
-            var job = string.IsNullOrEmpty(jid) ? null : StructData<JobData>.TryGet(jid);
-            var weapon = string.IsNullOrEmpty(m_Request.Iid) ? null : StructData<ItemData>.TryGet(m_Request.Iid);
-            m_Changes = AssetTable.InspectConditions(m_Request.Mode, person, job, weapon, m_Extras.ToArray(), out var automatic);
+            string[] automatic;
+            bool canCompare;
+            if (m_Request.UsesEmblem)
+            {
+                var god = StructData<GodData>.TryGet(m_Request.Gid);
+                m_Changes = AssetTable.InspectGodConditions(m_Request.Mode, god, m_Extras.ToArray(), out automatic,
+                    m_Request.GodDarkness, m_Request.GodVariant);
+                canCompare = god != null;
+            }
+            else
+            {
+                var person = StructData<PersonData>.TryGet(m_Request.Pid);
+                string jid = string.IsNullOrEmpty(m_Request.Jid) ? person?.Jid : m_Request.Jid;
+                var job = string.IsNullOrEmpty(jid) ? null : StructData<JobData>.TryGet(jid);
+                var weapon = string.IsNullOrEmpty(m_Request.Iid) ? null : StructData<ItemData>.TryGet(m_Request.Iid);
+                m_Changes = AssetTable.InspectConditions(m_Request.Mode, person, job, weapon, m_Extras.ToArray(), out automatic);
+                canCompare = person != null && (person.Gender == Gender.Female || job?.Flag?.Test(JobData.Flags.FemaleOnly) != true);
+            }
             m_Automatic = new HashSet<string>(automatic);
             m_Effects.Clear();
-            if (person != null && (person.Gender == Gender.Female || job?.Flag?.Test(JobData.Flags.FemaleOnly) != true))
-                CompareChoices();
+            if (canCompare) CompareChoices();
             m_All.RemoveAll(k => !Available(k));
             var known = new HashSet<string>(m_All);
             foreach (string child in m_Parents.Keys.ToArray())

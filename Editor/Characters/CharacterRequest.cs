@@ -53,8 +53,7 @@ namespace DivineDragon.Characters
     }
 
     /// <summary>
-    /// Which character to build, the way the game does: from a person, class and weapon through the AssetTable,
-    /// or from one of its preset rows.
+    /// Resolve a person, Emblem or preset through the game's AssetTable.
     /// </summary>
     [Serializable]
     public class CharacterRequest
@@ -64,10 +63,15 @@ namespace DivineDragon.Characters
 
         public string Pid;
 
+        /// <summary>When set, use GodData for the appearance. Pid and Jid still identify the viewer selection.</summary>
+        public string Gid;
+        public bool GodDarkness;
+        public string GodVariant;
+
         /// <summary>Empty: the person's class.</summary>
         public string Jid;
 
-        /// <summary>Empty: no weapon.</summary>
+        /// <summary>An empty item means unarmed for people. Emblems supply their own weapon.</summary>
         public string Iid;
 
         /// <summary>Set: build this AssetTable preset (like "個人/リュール女") instead of the person, class and weapon.</summary>
@@ -80,6 +84,7 @@ namespace DivineDragon.Characters
         public CharacterSlots Slots = CharacterSlots.All;
 
         public bool UsesPreset => !string.IsNullOrEmpty(Preset);
+        public bool UsesEmblem => !UsesPreset && !string.IsNullOrEmpty(Gid);
 
         public static CharacterRequest FromPreset(string preset, CharacterSlots slots = CharacterSlots.All) =>
             new CharacterRequest { Preset = preset, Slots = slots };
@@ -96,6 +101,7 @@ namespace DivineDragon.Characters
 
         public override string ToString() => UsesPreset
             ? "Preset " + Preset
+            : UsesEmblem ? "Emblem " + Gid
             : Pid + " / " + (string.IsNullOrEmpty(Jid) ? "person's class" : Jid) + " / " + (string.IsNullOrEmpty(Iid) ? "no weapon" : Iid);
     }
 }
