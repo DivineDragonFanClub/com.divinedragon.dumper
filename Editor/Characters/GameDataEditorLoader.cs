@@ -27,13 +27,17 @@ namespace DivineDragon.Characters
             (typeof(Combat.AnimSetDB), "AnimSet", "内容"),
         };
 
-        /// <summary>The tables these features read, plus the English messages the preset and character names come from.</summary>
+        /// <summary>Japanese name tables, also available separately for existing extractions.</summary>
+        public static IEnumerable<string> JapaneseAddresses => PresetNames.JapaneseAddresses;
+
+        /// <summary>Game data, English preset messages and Japanese names.</summary>
         public static IEnumerable<string> Addresses =>
             Tables.Select(t => "GameData/" + t.file + ".xml")
                 .Concat(new[] { "GameData/Skill.xml" })
-                .Concat(PresetNames.MessageFiles.Select(file => PresetNames.MessageDirectory + file + ".bytes"));
+                .Concat(PresetNames.EnglishAddresses)
+                .Concat(JapaneseAddresses);
 
-        /// <summary>Extracts the GameData tables and English messages in the background.</summary>
+        /// <summary>Extracts the GameData tables and messages in the background.</summary>
         public static ExtractionRequest ExtractInBackground()
         {
             ExtractionRequest request = Dumper.ExtractAddressesInBackground(Addresses, "gamedata");

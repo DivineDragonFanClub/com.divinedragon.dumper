@@ -35,7 +35,10 @@ namespace DivineDragon.Characters
         }
 
         /// <summary>The game's appearance for a request, or null with the reason in <paramref name="error"/>.</summary>
-        public static CharacterAppearance BuildAppearance(CharacterRequest request, out string label, out string error)
+        public static CharacterAppearance BuildAppearance(CharacterRequest request, out string label, out string error) =>
+            BuildAppearance(request, out label, out error, null);
+
+        public static CharacterAppearance BuildAppearance(CharacterRequest request, out string label, out string error, Action<AssetTable> onRowApplied)
         {
             label = request?.ToString();
             error = null;
@@ -59,7 +62,7 @@ namespace DivineDragon.Characters
                     error = "No AssetTable preset named " + request.Preset;
                     return null;
                 }
-                result = new AssetTable.Result().Setup(row);
+                result = new AssetTable.Result { OnRowApplied = onRowApplied }.Setup(row);
                 label = PresetNames.English(request.Preset);
             }
             else
@@ -82,7 +85,7 @@ namespace DivineDragon.Characters
                     error = "No item " + request.Iid;
                     return null;
                 }
-                result = new AssetTable.Result().Setup(request.Mode, person, job, weapon, request.Conditions ?? Array.Empty<string>());
+                result = new AssetTable.Result { OnRowApplied = onRowApplied }.Setup(request.Mode, person, job, weapon, request.Conditions ?? Array.Empty<string>());
                 label = person.Pid + " / " + (job != null ? job.Jid : "no class") + " / " + (weapon != null ? weapon.Iid : "no weapon");
             }
 
