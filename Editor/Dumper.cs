@@ -114,35 +114,51 @@ namespace DivineDragon
         public static List<string> NotExtracted(IEnumerable<string> addresses) =>
             addresses.Where(a => GameCatalogLocator.GetProjectPath(a) == null).ToList();
 
-        /// <summary>
-        /// Extracts these addresses again: extraction never overwrites, so what is already extracted for them goes to the
-        /// Recycle Bin first (an address's folder, or the folder above its Prefabs folder).
-        /// </summary>
-        /// <param name="confirm">Ask the user first, listing the folders</param>
-        /// <returns>The request, or null if nothing was extracted yet, the user cancelled or nothing could be queued</returns>
-        public static ExtractionRequest Reextract(IEnumerable<string> addresses, string label, bool confirm = false, bool keepOnlyReferenced = false)
+        internal static string[] ReplacementPaths(IEnumerable<string> addresses, bool includePrefabFolders)
+        {
+            var paths = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (string path in addresses.Select(GameCatalogLocator.GetProjectPath).Where(p => p != null))
+            {
+                int prefabs = includePrefabFolders ? path.IndexOf("/Prefabs/", StringComparison.Ordinal) : -1;
+                paths.Add(prefabs > 0 ? path.Substring(0, prefabs) : path);
+            }
+            return paths.ToArray();
+        }
+
+        /// <summary>Moves the existing assets to the Recycle Bin before extracting them again.</summary>
+        /// <param name="includePrefabFolders">Replace a prefab's whole asset family. Disable for shared folders.</param>
+        public static ExtractionRequest Reextract(IEnumerable<string> addresses, string label, bool confirm = false,
+            bool keepOnlyReferenced = false, bool includePrefabFolders = true)
         {
             List<string> list = addresses.ToList();
-            var folders = new SortedSet<string>(StringComparer.Ordinal);
-            foreach (string path in list.Select(GameCatalogLocator.GetProjectPath).Where(p => p != null))
-            {
-                int prefabs = path.IndexOf("/Prefabs/", StringComparison.Ordinal);
-                folders.Add(prefabs > 0 ? path.Substring(0, prefabs) : path);
-            }
-            if (folders.Count == 0)
+            var paths = ReplacementPaths(list, includePrefabFolders);
+            if (paths.Length == 0)
             {
                 Debug.Log("[Dumper] Nothing extracted to replace for " + label + ".");
                 return null;
             }
-            if (confirm && !EditorUtility.DisplayDialog("Re-extract " + label,
-                    "These folders go to the Recycle Bin and are extracted again:\n\n" + string.Join("\n", folders), "Re-extract", "Cancel"))
+            if (confirm)
+            {
+                string message = includePrefabFolders
+                    ? "These assets or folders go to the Recycle Bin and are extracted again:\n\n" + string.Join("\n", paths)
+                    : $"Move {paths.Length} extracted files to the Recycle Bin and extract them again? Local edits to those files will be lost.";
+                if (!EditorUtility.DisplayDialog("Re-extract " + label, message, "Re-extract", "Cancel")) return null;
+            }
+            if (!includePrefabFolders && (!Initialize() || list.Any(address =>
+                {
+                    var sources = CBT.GetDependenciesForAsset(address).ToList();
+                    return sources.Count == 0 || sources.Any(path => !File.Exists(path));
+                })))
+            {
+                Debug.LogError("[Dumper] Check the game data path. Source bundles are missing. No files were moved.");
                 return null;
+            }
 
             var failed = new List<string>();
-            AssetDatabase.MoveAssetsToTrash(folders.ToArray(), failed);
+            AssetDatabase.MoveAssetsToTrash(paths, failed);
             foreach (string path in failed)
                 Debug.LogWarning("[Dumper] Could not move " + path + " to the Recycle Bin.");
-            Debug.Log("[Dumper] Re-extracting " + folders.Count + " folders for " + label + ": " + string.Join(", ", folders));
+            Debug.Log("[Dumper] Re-extracting " + paths.Length + " paths for " + label + ": " + string.Join(", ", paths));
             return ExtractAddressesInBackground(list, label, keepOnlyReferenced);
         }
 

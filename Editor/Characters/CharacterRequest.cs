@@ -63,6 +63,41 @@ namespace DivineDragon.Characters
 
         public string Pid;
 
+        // The playable hero uses one PID for both choices. Blue-haired and demo variants
+        // have independent records and keep their own gender.
+        public const string HeroPid = "PID_リュール";
+        public Gender HeroGender;
+        public Gender GenderOverride => !UsesPreset && !UsesEmblem && Pid == HeroPid &&
+            (HeroGender == Gender.Male || HeroGender == Gender.Female) ? HeroGender : Gender.None;
+
+        public static bool IsGenderKey(string key) => key == "女性" || key == "男性";
+
+        // A record with no gender can use one optional condition. Keep that single
+        // key in the slot and let the game's unit edit supply the matching outfit.
+        public Gender GenderFor(PersonData person)
+        {
+            if (GenderOverride != Gender.None) return GenderOverride;
+            if (person.Gender != Gender.None || UsesEmblem || UsesPreset) return person.Gender;
+            string key = Conditions?.LastOrDefault(IsGenderKey);
+            return key == "女性" ? Gender.Female : key == "男性" ? Gender.Male : Gender.None;
+        }
+
+        internal UnitEdit CreateEdit(PersonData person = null)
+        {
+            var gender = person?.Gender == Gender.None ? GenderFor(person) : GenderOverride;
+            return gender == Gender.None ? null : new UnitEdit { Gender = gender };
+        }
+
+        // Only the gender inherent to the selected person, Alear variant or Emblem
+        // is read-only. An explicit choice on a genderless record stays editable.
+        public string GetGenderKey()
+        {
+            if (UsesPreset) return null;
+            var person = !UsesEmblem && !string.IsNullOrEmpty(Pid) ? StructData<PersonData>.TryGet(Pid) : null;
+            var god = UsesEmblem ? StructData<GodData>.TryGet(Gid) : null;
+            return AssetTable.ViewerGenderKey(person, CreateEdit(), god, Conditions);
+        }
+
         /// <summary>When set, use GodData for the appearance. Pid and Jid still identify the viewer selection.</summary>
         public string Gid;
         public bool GodDarkness;

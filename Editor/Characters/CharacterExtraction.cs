@@ -98,8 +98,10 @@ namespace DivineDragon.Characters
                     error = "No item " + request.Iid;
                     return null;
                 }
-                result = new AssetTable.Result { OnRowApplied = onRowApplied }.Setup(request.Mode, person, job, weapon, request.Conditions ?? Array.Empty<string>());
-                label = person.Pid + " / " + (job != null ? job.Jid : "no class") + " / " + (weapon != null ? weapon.Iid : "no weapon");
+                result = new AssetTable.Result { OnRowApplied = onRowApplied, ViewerEdit = request.CreateEdit(person) }
+                    .Setup(request.Mode, person, job, weapon, request.Conditions ?? Array.Empty<string>());
+                string gender = request.GenderOverride == Gender.None ? "" : " (" + request.GenderOverride + ")";
+                label = person.Pid + gender + " / " + (job != null ? job.Jid : "no class") + " / " + (weapon != null ? weapon.Iid : "no weapon");
             }
 
             CharacterAppearance appearance = CharacterAppearance.CreateFromResult(result, 1);
