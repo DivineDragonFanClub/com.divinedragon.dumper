@@ -15,6 +15,7 @@ namespace DivineDragon.Characters
     {
         private static readonly AssetTable.Modes[] Modes = { AssetTable.Modes.Combat, AssetTable.Modes.Onmap, AssetTable.Modes.Common, AssetTable.Modes.Gmap };
 
+        private bool m_ConditionsChanged;
         private string m_PersonFilter = "", m_JobFilter = "", m_WeaponFilter = "", m_PresetFilter = "";
         private List<(string value, string display)> m_People, m_Jobs, m_Weapons, m_Presets;
 
@@ -59,10 +60,28 @@ namespace DivineDragon.Characters
             using (new EditorGUI.DisabledScope(Locked(CharacterFields.Weapon)))
                 request.Iid = Pick("Weapon", ref m_WeaponFilter, request.Iid ?? "", m_Weapons);
             using (new EditorGUI.DisabledScope(Locked(CharacterFields.Conditions)))
+            using (new EditorGUILayout.HorizontalScope())
             {
-                string conditions = EditorGUILayout.TextField(new GUIContent("Extra conditions", "Comma separated AssetTable conditions"),
+                if (m_ConditionsChanged)
+                {
+                    UnityEngine.GUI.changed = true;
+                    m_ConditionsChanged = false;
+                }
+                string conditions = EditorGUILayout.TextField(new GUIContent("Extra conditions", "Comma-separated keys"),
                     string.Join(", ", request.Conditions ?? Array.Empty<string>()));
-                request.Conditions = conditions.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(c => c.Trim()).Where(c => c.Length > 0).ToArray();
+                request.Conditions = conditions.Split(',').Select(c => c.Trim()).Where(c => c.Length > 0).ToArray();
+                var button = GUILayoutUtility.GetRect(76, EditorGUIUtility.singleLineHeight, GUILayout.Width(76));
+                if (UnityEngine.GUI.Button(button, "Choose…", EditorStyles.miniButton))
+                {
+                    var owner = EditorWindow.focusedWindow;
+                    GUIUtility.keyboardControl = 0;
+                    AssetConditionPicker.Show(button, request, keys =>
+                    {
+                        request.Conditions = keys;
+                        m_ConditionsChanged = true;
+                        if (owner != null) owner.Repaint();
+                    });
+                }
             }
         }
 

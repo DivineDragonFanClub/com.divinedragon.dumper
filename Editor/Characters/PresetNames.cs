@@ -20,6 +20,9 @@ namespace DivineDragon.Characters
     {
         public const string MessageDirectory = "Message/US/USen/";
         public static readonly string[] MessageFiles = { "Person", "Job", "Item", "Skill" };
+        private static readonly (string file, string attribute)[] NameTables = { ("Person", "Pid"), ("Job", "Jid"), ("Item", "Iid") };
+        internal static IEnumerable<string> EnglishAddresses => MessageFiles.Select(file => MessageDirectory + file + ".bytes");
+        internal static IEnumerable<string> JapaneseAddresses => NameTables.Select(t => "Message/JP/JPja/" + t.file + ".bytes");
 
         private const string WordsPath = "Packages/com.divinedragon.dumper/Editor/Characters/PresetWords.txt";
         private static readonly Regex EngageAttack = new Regex(@"^【(.+?)】(.+?)((?:\(.*\)|☆\d)*)$");
@@ -28,13 +31,14 @@ namespace DivineDragon.Characters
         private static Dictionary<string, string> s_Dictionary;
         private static Dictionary<string, string> s_EngageAttacks;
         private static Dictionary<string, string> s_IdNames;
+        private static Dictionary<string, string> s_JapaneseIdNames;
         private static int s_MaxLength;
         private static readonly Dictionary<string, string> s_Cache = new Dictionary<string, string>(StringComparer.Ordinal);
 
         /// <summary>Forgets what was read, after the game data or the word list changed.</summary>
         public static void Reset()
         {
-            s_Words = s_Dictionary = s_EngageAttacks = s_IdNames = null;
+            s_Words = s_Dictionary = s_EngageAttacks = s_IdNames = s_JapaneseIdNames = null;
             s_Cache.Clear();
         }
 
@@ -58,6 +62,16 @@ namespace DivineDragon.Characters
                 return null;
             Load();
             return s_IdNames.TryGetValue(id, out string name) ? name : null;
+        }
+
+        /// <summary>Japanese display name of a PID_, JID_ or IID_, or null if unavailable.</summary>
+        public static string JapaneseNameOf(string id)
+        {
+            if (string.IsNullOrEmpty(id))
+                return null;
+            if (s_JapaneseIdNames == null)
+                s_JapaneseIdNames = ReadIdNames(ReadMessages(JapaneseAddresses));
+            return s_JapaneseIdNames.TryGetValue(id, out string name) ? name : null;
         }
 
         private static string TranslatePart(string part)
@@ -117,16 +131,12 @@ namespace DivineDragon.Characters
             return string.Join(" ", tokens).Replace("( ", "(").Replace(" )", ")");
         }
 
-        private static void Load()
+        private static Dictionary<string, string> ReadMessages(IEnumerable<string> addresses)
         {
-            if (s_Dictionary != null)
-                return;
-
-            s_Words = ReadWords();
             var messages = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (string file in MessageFiles)
+            foreach (string address in addresses)
             {
-                string path = FindMessageFile(file);
+                string path = FindMessageFile(address);
                 if (path == null)
                     continue;
                 try
@@ -139,23 +149,41 @@ namespace DivineDragon.Characters
                     Debug.LogWarning("[Characters] Could not read " + path + ": " + e.Message);
                 }
             }
+            return messages;
+        }
 
-            s_IdNames = new Dictionary<string, string>(StringComparer.Ordinal);
-            var names = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var (file, attribute) in new[] { ("Person", "Pid"), ("Job", "Jid"), ("Item", "Iid") })
+        private static Dictionary<string, string> ReadIdNames(Dictionary<string, string> messages)
+        {
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (messages.Count == 0)
+                return result;
+            foreach (var (file, attribute) in NameTables)
             {
                 foreach (var (id, nameLabel) in ReadIds(file, attribute))
                 {
-                    if (!messages.TryGetValue(nameLabel, out string english) || string.IsNullOrEmpty(english))
-                        continue;
-                    if (!s_IdNames.ContainsKey(id))
-                        s_IdNames[id] = english;
-                    // PID_リュール: the Japanese after the prefix is what presets use.
-                    int underscore = id.IndexOf('_');
-                    string japanese = underscore < 0 ? null : id.Substring(underscore + 1);
-                    if (!string.IsNullOrEmpty(japanese) && !japanese.Any(ch => ch == '_' || ch < 0x80) && !names.ContainsKey(japanese))
-                        names[japanese] = english;
+                    if (messages.TryGetValue(nameLabel, out string name) && !string.IsNullOrEmpty(name) && !result.ContainsKey(id))
+                        result[id] = name;
                 }
+            }
+            return result;
+        }
+
+        private static void Load()
+        {
+            if (s_Dictionary != null)
+                return;
+
+            s_Words = ReadWords();
+            var messages = ReadMessages(EnglishAddresses);
+            s_IdNames = ReadIdNames(messages);
+            var names = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var pair in s_IdNames)
+            {
+                // PID_リュール: the Japanese after the prefix is what presets use.
+                int underscore = pair.Key.IndexOf('_');
+                string japanese = underscore < 0 ? null : pair.Key.Substring(underscore + 1);
+                if (!string.IsNullOrEmpty(japanese) && !japanese.Any(ch => ch == '_' || ch < 0x80) && !names.ContainsKey(japanese))
+                    names[japanese] = pair.Value;
             }
 
             s_EngageAttacks = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -193,9 +221,10 @@ namespace DivineDragon.Characters
             return words;
         }
 
-        private static string FindMessageFile(string file)
+        private static string FindMessageFile(string address)
         {
-            string suffix = "/" + MessageDirectory + file + ".bytes";
+            string file = Path.GetFileNameWithoutExtension(address);
+            string suffix = "/" + address;
             return AssetDatabase.FindAssets(file + " t:TextAsset").Select(AssetDatabase.GUIDToAssetPath)
                 .FirstOrDefault(path => path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
         }
