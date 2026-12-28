@@ -49,7 +49,7 @@ namespace DivineDragon.Editor
             }
 
             bool animationsFixed = FixLipAnimations(resourcesDir, characterId);
-            bool controllerFixed = FixAnimatorController(resourcesDir);
+            bool controllerFixed = FixAnimatorController(resourcesDir, prefabPath);
             if (animationsFixed && controllerFixed)
             {
                 Debug.Log($"[UHeadFixer] Successfully processed: {characterId}");
@@ -120,9 +120,24 @@ namespace DivineDragon.Editor
         }
 
         /// <summary>Applies the mouth mask to the Lip layers and the eye mask to the Eye Layer of the face controller.</summary>
-        private static bool FixAnimatorController(string resourcesDir)
+        private static bool FixAnimatorController(string resourcesDir, string prefabPath)
         {
-            string controllerPath = Path.Combine(resourcesDir, "AnimatorController", "AC_Face.controller");
+            // Duplicated filenames can become AC_Face_0.controller. Follow the prefab's
+            // reference and keep the original path as a fallback for an unassigned Animator.
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
+            var animator = prefab != null ? prefab.GetComponentInChildren<Animator>(true) : null;
+            var runtime = animator != null ? animator.runtimeAnimatorController : null;
+            if (runtime is AnimatorOverrideController facial)
+                runtime = facial.runtimeAnimatorController;
+
+            string directory = resourcesDir.Replace('\\', '/') + "/AnimatorController/";
+            string controllerPath = runtime != null ? AssetDatabase.GetAssetPath(runtime) : directory + "AC_Face.controller";
+            if (!controllerPath.StartsWith(directory, StringComparison.Ordinal))
+            {
+                Debug.LogWarning($"[UHeadFixer] Skipping controller outside this head: {controllerPath}");
+                return false;
+            }
+
             var controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(controllerPath);
             if (controller == null)
             {
